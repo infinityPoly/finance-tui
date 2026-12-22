@@ -1,0 +1,275 @@
+//! The FRED tab: search for series and plot them.
+
+use std::sync::mpsc::Sender;
+
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent},
+    layout::Position,
+    widgets::ListState,
+};
+
+use crate::{
+    api::fred::{Request, Response, SeriesMeta},
+    app::Shared,
+    nav::{Focus, SearchBox, SearchKey, clamp_selection, cycle, item_at, move_selection},
+    plot::{Data, Plot},
+    store::session::{SavedSeries, Session},
+    ui::widgets::RESULT_HEIGHT,
+};
+
+const ORDER: [Focus; 3] = [Focus::Search, Focus::Results, Focus::List];
+
+pub struct Fred {
+    pub focus: Focus,
+    pub search: SearchBox,
+    pub results: Vec<SeriesMeta>,
+    pub results_state: ListState,
+    pub plot: Plot,
+    /// Selection in the list of plotted series.
+    pub list_state: ListState,
+    search_id: u64,
+    requests: Sender<Request>,
+}
+
+impl Fred {
+    pub fn new(requests: Sender<Request>) -> Self {
+        Self {
+            focus: Focus::Search,
+            search: SearchBox::default(),
+            results: Vec::new(),
+            results_state: ListState::default(),
+            plot: Plot::default(),
+            list_state: ListState::default(),
+            search_id: 0,
+            requests,
+        }
+    }
+
+    pub fn restore(&mut self, session: &Session, shared: &mut Shared) {
+        self.plot.selected_range = session.range;
+        self.plot.scaling = session.scaling;
+        self.plot.view = session.view;
+        for saved in &session.series {
+            self.add(saved.meta.clone(), saved.visible, shared);
+        }
+    }
+
+    pub fn saved_series(&self) -> Vec<SavedSeries> {
+        let series = self.plot.series.iter();
+        series
+            .map(|p| SavedSeries {
+                meta: p.meta.clone(),
+                visible: p.visible,
+            })
+            .collect()
+    }
+
+    /// Identifies the selected row, so its text can scroll.
+    pub fn selected_id(&self) -> Option<String> {
+        match self.focus {
+            Focus::Results => self
+                .results
+                .get(self.results_state.selected()?)
+                .map(|s| s.id.clone()),
+            Focus::List => self
+                .plot
+                .series
+                .get(self.list_state.selected()?)
+                .map(|p| p.meta.id.clone()),
+            _ => None,
+        }
+    }
+
+    fn send(&self, request: Request, shared: &mut Shared) {
+        if self.requests.send(request).is_err() {
+            shared.status = "The download thread has stopped; please restart".into();
+        }
+    }
+
+    pub fn add(&mut self, meta: SeriesMeta, visible: bool, shared: &mut Shared) {
+        self.send(
+            Request::Load {
+                series_id: meta.id.clone(),
+            },
+            shared,
+        );
+        self.plot.add(meta, visible, Data::Loading);
+        if self.list_state.selected().is_none() {
+            self.list_state.select(Some(0));
+        }
+    }
+
+    pub fn on_response(&mut self, response: Response, shared: &mut Shared) {
+        match response {
+            Response::Search { id, .. } if id != self.search_id => {}
+            Response::Search {
+                result: Ok(results),
+                ..
+            } => {
+                shared.status = match results.len() {
+                    0 => format!("No series found for \"{}\"", self.search.query),
+                    n => format!("{n} results. Enter or click adds one to the plot"),
+                };
+                self.results_state = ListState::default();
+                if !results.is_empty() {
+                    self.results_state.select(Some(0));
+                }
+                self.results = results;
+            }
+            Response::Search {
+                result: Err(error), ..
+            } => shared.status = format!("Search failed: {error}"),
+            Response::Load { series_id, result } => {
+                let Some(p) = self.plot.get_mut(&series_id) else {
+                    return; // removed while loading
+                };
+                match result {
+                    Ok(points) => {
+                        shared.status =
+                            format!("Loaded {series_id} ({} observations)", points.len());
+                        p.data = Data::Ready(points);
+                    }
+                    Err(error) => {
+                        shared.status = format!("{series_id}: {error}. Press Enter on it to retry");
+                        p.data = Data::Failed;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn on_key(&mut self, key: KeyEvent, shared: &mut Shared) {
+        if self.focus == Focus::Search {
+            match self.search.on_key(key) {
+                SearchKey::Submit => self.start_search(shared),
+                SearchKey::Next => self.focus = Focus::Results,
+                SearchKey::Previous => self.focus = Focus::List,
+                SearchKey::Edited => {}
+            }
+            return;
+        }
+        if self.plot.on_key(key.code, shared) {
+            return;
+        }
+        match key.code {
+            KeyCode::Char('/') => self.focus = Focus::Search,
+            KeyCode::Tab => self.focus = cycle(&ORDER, self.focus, 1),
+            KeyCode::BackTab => self.focus = cycle(&ORDER, self.focus, -1),
+            KeyCode::Up | KeyCode::Char('k') => self.move_selection(self.focus, -1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_selection(self.focus, 1),
+            KeyCode::Enter => self.activate(shared),
+            KeyCode::Char('d') if self.focus == Focus::List => self.remove_selected(shared),
+            _ => {}
+        }
+    }
+
+    pub fn on_click(&mut self, pos: Position, shared: &mut Shared) {
+        let hits = &shared.hits;
+        if let Some(action) = hits.button_at(pos) {
+            self.plot.apply(action, shared);
+        } else if hits.search.contains(pos) {
+            self.focus = Focus::Search;
+        } else if hits.results.contains(pos) {
+            self.focus = Focus::Results;
+            if let Some(i) = item_at(
+                hits.results,
+                pos,
+                &self.results_state,
+                self.results.len(),
+                RESULT_HEIGHT,
+            ) {
+                self.results_state.select(Some(i));
+                self.activate(shared);
+            }
+        } else if hits.list.contains(pos) {
+            self.focus = Focus::List;
+            if let Some(i) = item_at(hits.list, pos, &self.list_state, self.plot.series.len(), 1) {
+                self.list_state.select(Some(i));
+                self.activate(shared);
+            }
+        }
+    }
+
+    pub fn on_wheel(&mut self, pos: Position, delta: isize, shared: &mut Shared) {
+        if shared.hits.results.contains(pos) {
+            self.move_selection(Focus::Results, delta);
+        } else if shared.hits.list.contains(pos) {
+            self.move_selection(Focus::List, delta);
+        } else if shared.hits.plot.contains(pos) {
+            self.plot.scroll(delta);
+        }
+    }
+
+    fn move_selection(&mut self, list: Focus, delta: isize) {
+        match list {
+            Focus::Results => move_selection(&mut self.results_state, self.results.len(), delta),
+            _ => move_selection(&mut self.list_state, self.plot.series.len(), delta),
+        }
+    }
+
+    fn start_search(&mut self, shared: &mut Shared) {
+        let text = self.search.query.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.search_id += 1;
+        shared.status = format!("Searching for \"{text}\"...");
+        self.focus = Focus::Results;
+        self.send(
+            Request::Search {
+                id: self.search_id,
+                text,
+            },
+            shared,
+        );
+    }
+
+    fn activate(&mut self, shared: &mut Shared) {
+        if self.focus == Focus::Results {
+            let Some(meta) = self
+                .results_state
+                .selected()
+                .and_then(|i| self.results.get(i))
+                .cloned()
+            else {
+                return;
+            };
+            if let Some(p) = self.plot.get_mut(&meta.id) {
+                p.visible = true;
+                shared.status = format!("{} is already plotted", meta.id);
+            } else {
+                shared.status = format!("Loading {}...", meta.id);
+                self.add(meta, true, shared);
+            }
+            return;
+        }
+        let Some(p) = self
+            .list_state
+            .selected()
+            .and_then(|i| self.plot.series.get_mut(i))
+        else {
+            return;
+        };
+        if p.data == Data::Failed {
+            p.data = Data::Loading;
+            let series_id = p.meta.id.clone();
+            shared.status = format!("Loading {series_id}...");
+            self.send(Request::Load { series_id }, shared);
+        } else {
+            p.visible = !p.visible;
+        }
+    }
+
+    fn remove_selected(&mut self, shared: &mut Shared) {
+        let Some(index) = self
+            .list_state
+            .selected()
+            .filter(|i| *i < self.plot.series.len())
+        else {
+            return;
+        };
+        let removed = self.plot.series.remove(index);
+        shared.status = format!("Removed {}", removed.meta.id);
+        clamp_selection(&mut self.list_state, self.plot.series.len());
+    }
+}

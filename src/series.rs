@@ -100,7 +100,10 @@ pub enum Applied {
 /// Scales series for a shared axis. Each input is (points in range, units).
 /// Empty series are ignored and give empty output.
 pub fn scale(series: &[(&[Point], &str)], scaling: Scaling) -> (Applied, Vec<Vec<(f64, f64)>>) {
-    let mut units = series.iter().filter(|(p, _)| !p.is_empty()).map(|(_, u)| *u);
+    let mut units = series
+        .iter()
+        .filter(|(p, _)| !p.is_empty())
+        .map(|(_, u)| *u);
     let same_units = match units.next() {
         Some(first) => units.all(|u| u == first),
         None => true,
@@ -128,7 +131,10 @@ pub fn scale(series: &[(&[Point], &str)], scaling: Scaling) -> (Applied, Vec<Vec
         Scaling::Raw | Scaling::Auto => return (Applied::Raw, map(&|_, v| v)),
         Scaling::Indexed => {
             if let Some((base, values)) = index_bases(series) {
-                return (Applied::Indexed { base }, map(&|i, v| v / values[i] * 100.0));
+                return (
+                    Applied::Indexed { base },
+                    map(&|i, v| v / values[i] * 100.0),
+                );
             }
         }
         Scaling::MinMax => {}
@@ -140,16 +146,29 @@ pub fn scale(series: &[(&[Point], &str)], scaling: Scaling) -> (Applied, Vec<Vec
         .collect();
     let scaled = map(&|i, v| {
         let (lo, hi) = bounds[i];
-        if hi > lo { (v - lo) / (hi - lo) * 100.0 } else { 50.0 }
+        if hi > lo {
+            (v - lo) / (hi - lo) * 100.0
+        } else {
+            50.0
+        }
     });
-    (Applied::MinMax { fallback: wanted == Scaling::Indexed }, scaled)
+    (
+        Applied::MinMax {
+            fallback: wanted == Scaling::Indexed,
+        },
+        scaled,
+    )
 }
 
 /// The first date by which every series has started, and each series' value
 /// then (its latest observation at or before that date). `None` if a series
 /// has already ended by then, or if a base is not positive.
 fn index_bases(series: &[(&[Point], &str)]) -> Option<(NaiveDate, Vec<f64>)> {
-    let base = series.iter().filter_map(|(p, _)| p.first()).map(|p| p.date).max()?;
+    let base = series
+        .iter()
+        .filter_map(|(p, _)| p.first())
+        .map(|p| p.date)
+        .max()?;
     let values = series
         .iter()
         .map(|(points, _)| {
@@ -189,7 +208,9 @@ mod tests {
     }
 
     fn pts(list: &[(&str, f64)]) -> Vec<Point> {
-        list.iter().map(|&(s, value)| Point { date: d(s), value }).collect()
+        list.iter()
+            .map(|&(s, value)| Point { date: d(s), value })
+            .collect()
     }
 
     fn ys(points: &[(f64, f64)]) -> Vec<f64> {
@@ -198,7 +219,11 @@ mod tests {
 
     #[test]
     fn range_includes_its_first_day() {
-        let p = pts(&[("2023-06-14", 1.0), ("2023-06-15", 2.0), ("2024-06-15", 3.0)]);
+        let p = pts(&[
+            ("2023-06-14", 1.0),
+            ("2023-06-15", 2.0),
+            ("2024-06-15", 3.0),
+        ]);
         let today = d("2024-06-15");
         assert_eq!(Range::Y1.slice(&p, today).len(), 2);
         assert_eq!(Range::Max.slice(&p, today).len(), 3);
@@ -215,7 +240,12 @@ mod tests {
         assert_eq!(ys(&out[1]), [1000.0, 1500.0]);
 
         let (applied, out) = scale(&[(&a, "%"), (&b, "$")], Scaling::Auto);
-        assert_eq!(applied, Applied::Indexed { base: d("2020-01-01") });
+        assert_eq!(
+            applied,
+            Applied::Indexed {
+                base: d("2020-01-01")
+            }
+        );
         assert_eq!(ys(&out[0]), [100.0, 200.0]);
         assert_eq!(ys(&out[1]), [100.0, 150.0]);
     }
@@ -230,10 +260,19 @@ mod tests {
 
     #[test]
     fn index_base_is_first_common_date() {
-        let a = pts(&[("2020-01-01", 1.0), ("2020-06-01", 2.0), ("2021-01-01", 4.0)]);
+        let a = pts(&[
+            ("2020-01-01", 1.0),
+            ("2020-06-01", 2.0),
+            ("2021-01-01", 4.0),
+        ]);
         let b = pts(&[("2020-07-01", 10.0), ("2021-01-01", 20.0)]);
         let (applied, out) = scale(&[(&a, "%"), (&b, "$")], Scaling::Indexed);
-        assert_eq!(applied, Applied::Indexed { base: d("2020-07-01") });
+        assert_eq!(
+            applied,
+            Applied::Indexed {
+                base: d("2020-07-01")
+            }
+        );
         assert_eq!(ys(&out[0]), [50.0, 100.0, 200.0]);
         assert_eq!(ys(&out[1]), [100.0, 200.0]);
     }

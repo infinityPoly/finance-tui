@@ -1,12 +1,22 @@
+mod api;
 mod app;
-mod fred;
+mod nav;
+mod plot;
+mod report;
 mod series;
-mod storage;
+mod store;
+mod symbols;
+mod tabs;
 mod ui;
 
-use std::{io, panic, path::PathBuf, sync::mpsc::Receiver, time::{Duration, Instant}};
+use std::{
+    io, panic,
+    path::PathBuf,
+    sync::mpsc::Receiver,
+    time::{Duration, Instant},
+};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
 use ratatui::{
     DefaultTerminal,
     crossterm::{
@@ -15,32 +25,56 @@ use ratatui::{
     },
 };
 
-use app::App;
-use fred::Response;
+use api::{alpha_vantage, fred};
+use app::{App, Setup};
+use store::{session, usage::Usage};
+
+/// Answers from the download threads.
+struct Responses {
+    fred: Receiver<fred::Response>,
+    alpha_vantage: Option<Receiver<alpha_vantage::Response>>,
+}
+
+fn key(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok()?.trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
 
 fn main() -> Result<()> {
-    dotenvy::dotenv().ok(); // the key may also come from the environment
-    let api_key = std::env::var("FRED_KEY").unwrap_or_default().trim().to_string();
-    if api_key.is_empty() {
-        bail!(
-            "FRED_KEY is not set. Put FRED_KEY=<your key> in a .env file here.\n\
-             Free keys: https://fred.stlouisfed.org/docs/api/api_key.html"
-        );
-    }
+    dotenvy::dotenv().ok(); // the keys may also come from the environment
+    let fred_key = key("FRED_KEY").context(
+        "FRED_KEY is not set. Put FRED_KEY=<your key> in a .env file here.\n\
+         Free keys: https://fred.stlouisfed.org/docs/api/api_key.html",
+    )?;
 
-    let session_path = storage::session_path();
+    let state_dir = store::state_dir();
+    let session_path = state_dir.as_ref().map(|dir| dir.join("session.json"));
     let mut problem = None;
     let session = session_path.as_deref().and_then(|path| {
-        storage::load_session(path).unwrap_or_else(|error| {
-            problem = Some(format!("Could not read the saved session, starting fresh: {error:#}"));
+        session::load(path).unwrap_or_else(|error| {
+            problem = Some(format!(
+                "Could not read the saved session, starting fresh: {error:#}"
+            ));
             None
         })
     });
 
-    let (requests, responses) = fred::spawn_worker(api_key);
-    let mut app = App::new(requests, chrono::Local::now().date_naive(), session);
+    let (fred_requests, fred_responses) = fred::spawn(fred_key);
+    let (av_requests, av_responses) = key("ALPHAVANTAGE_KEY").map(alpha_vantage::spawn).unzip();
+    let responses = Responses {
+        fred: fred_responses,
+        alpha_vantage: av_responses,
+    };
+    let mut app = App::new(Setup {
+        fred: fred_requests,
+        alpha_vantage: av_requests,
+        today: chrono::Local::now().date_naive(),
+        session,
+        usage: Usage::load(state_dir.map(|dir| dir.join("alpha_vantage_usage.json"))),
+        reports_dir: "fundamentals".into(),
+    });
     if let Some(problem) = problem {
-        app.status = problem;
+        app.shared.status = problem;
     }
 
     let mut terminal = ratatui::init();
@@ -61,12 +95,13 @@ fn main() -> Result<()> {
 fn run(
     terminal: &mut DefaultTerminal,
     app: &mut App,
-    responses: &Receiver<Response>,
+    responses: &Responses,
     session_path: Option<PathBuf>,
 ) -> Result<()> {
     let mut saved = app.session();
     let mut redraw = true;
     while !app.quit {
+        app.shared.today = chrono::Local::now().date_naive(); // it may be past midnight
         redraw |= app.tick(Instant::now());
         if redraw {
             terminal.draw(|frame| ui::draw(frame, app))?;
@@ -85,18 +120,22 @@ fn run(
             redraw = true;
             wait = Duration::ZERO;
         }
-        for response in responses.try_iter() {
-            app.on_response(response);
+        for response in responses.fred.try_iter() {
+            app.on_fred(response);
+            redraw = true;
+        }
+        for response in responses.alpha_vantage.iter().flat_map(|r| r.try_iter()) {
+            app.on_alpha_vantage(response);
             redraw = true;
         }
 
         if let Some(path) = &session_path {
-            let session = app.session();
-            if session != saved {
-                if let Err(error) = storage::save_session(path, &session) {
-                    app.status = format!("Could not save the session: {error:#}");
+            let current = app.session();
+            if current != saved {
+                if let Err(error) = session::save(path, &current) {
+                    app.shared.status = format!("Could not save the session: {error:#}");
                 }
-                saved = session;
+                saved = current;
             }
         }
     }

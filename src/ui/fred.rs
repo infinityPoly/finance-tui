@@ -1,0 +1,99 @@
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::Stylize,
+    text::{Line, Span},
+    widgets::{List, ListItem},
+};
+
+use super::{
+    layout,
+    plot_panel::{color, draw_plot_panel},
+    widgets::{ResultRow, draw_results, draw_search, marquee, panel, selection_style},
+};
+use crate::{app::Shared, nav::Focus, plot::Data, tabs::fred::Fred};
+
+pub fn hints(fred: &Fred) -> &'static str {
+    match fred.focus {
+        Focus::Search => {
+            "Enter search · Esc leave search · Ctrl+U clear · F1-F3 tabs · Ctrl+C quit"
+        }
+        Focus::Results => {
+            "q quit · / search · Enter add · Tab panel · 1-5 range · v view · s scale · e csv"
+        }
+        _ => "q quit · / search · Enter hide · d remove · Tab panel · 1-5 range · v view · e csv",
+    }
+}
+
+/// Returns the values under the mouse, if it is over the overlay plot.
+pub fn draw(
+    frame: &mut Frame,
+    shared: &mut Shared,
+    fred: &mut Fred,
+    area: Rect,
+) -> Option<Line<'static>> {
+    let [search, side, main] = layout(area);
+    let list_height = (fred.plot.series.len() as u16 + 2).clamp(4, side.height / 2);
+    let [results, list] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(list_height)]).areas(side);
+
+    draw_search(
+        frame,
+        shared,
+        search,
+        " Search FRED ",
+        &fred.search.query,
+        fred.focus == Focus::Search,
+    );
+    let rows = fred.results.iter().map(|s| ResultRow {
+        id: &s.id,
+        details: format!("{} · {}", s.frequency_short, s.units_short),
+        title: &s.title,
+    });
+    draw_results(
+        frame,
+        shared,
+        results,
+        rows,
+        &mut fred.results_state,
+        fred.focus == Focus::Results,
+    );
+    draw_plotted(frame, shared, fred, list);
+    let hint = "Search for a series and press Enter on a result to plot it";
+    draw_plot_panel(frame, shared, &mut fred.plot, main, hint)
+}
+
+fn draw_plotted(frame: &mut Frame, shared: &mut Shared, fred: &mut Fred, area: Rect) {
+    let focused = fred.focus == Focus::List;
+    let block = panel(" Plotted ", focused);
+    shared.hits.list = block.inner(area);
+    let width = usize::from(shared.hits.list.width);
+    let selected = fred.list_state.selected().filter(|_| focused);
+    let (step, active) = (shared.marquee.step, &mut shared.marquee.active);
+    let items = fred.plot.series.iter().enumerate().map(|(i, p)| {
+        let note = match &p.data {
+            Data::Idle | Data::Loading => " loading...",
+            Data::Failed => " failed",
+            Data::Ready(_) if !p.visible => " hidden",
+            Data::Ready(_) if !fred.plot.has_data_in_range(p, shared.today) => " no data",
+            Data::Ready(_) => "",
+        };
+        let dot = if p.visible { "● " } else { "○ " };
+        let title = if selected == Some(i) {
+            let used = 2 + p.meta.id.len() + note.len() + 2;
+            marquee(&p.meta.title, width.saturating_sub(used), step, active)
+        } else {
+            p.meta.title.clone()
+        };
+        ListItem::new(Line::from(vec![
+            Span::from(dot).fg(color(p)),
+            Span::from(p.meta.id.clone()),
+            Span::from(note).gray(),
+            Span::from(format!("  {title}")).gray(),
+        ]))
+    });
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(selection_style(focused));
+    frame.render_stateful_widget(list, area, &mut fred.list_state);
+}
