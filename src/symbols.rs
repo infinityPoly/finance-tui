@@ -1,6 +1,7 @@
-//! Stock symbols: searching, and the list shared by Stocks and Fundamentals.
+//! What Stocks and Fundamentals share: symbol search, the list of symbols,
+//! prices and reports, and the queues of requests for them.
 
-use std::sync::mpsc::Sender;
+use std::{collections::VecDeque, sync::mpsc::Sender};
 
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
@@ -8,13 +9,12 @@ use ratatui::{
 };
 
 use crate::{
-    api::alpha_vantage::{Request, Symbol},
+    api::{Failure, NewReports, Request, Response, Source, Symbol},
     app::Shared,
     nav::{SearchBox, SearchKey, move_selection},
-    store::usage::Usage,
+    reports::{Download, Fetch, Key, Reports},
+    store::reports::ReportStore,
 };
-
-pub const NO_KEY: &str = "Add ALPHAVANTAGE_KEY=<your key> to .env and restart to use this tab";
 
 pub struct Entry {
     pub symbol: Symbol,
@@ -27,21 +27,49 @@ pub struct Symbols {
     pub results: Vec<Symbol>,
     pub results_state: ListState,
     pub entries: Vec<Entry>,
-    pub usage: Usage,
+    pub reports: Reports,
     search_id: u64,
+    queues: Vec<Queue>,
+}
+
+/// Requests to one source.
+struct Queue {
+    source: Source,
+    /// `None` when the source has not been set up.
     requests: Option<Sender<Request>>,
+    /// Only one request is out at a time, so that the rest can be dropped
+    /// when a limit is reached or a symbol is removed.
+    waiting: VecDeque<Request>,
+    in_flight: bool,
+}
+
+/// Where to send requests for each source, if it has been set up.
+#[derive(Default)]
+pub struct Senders {
+    pub sec: Option<Sender<Request>>,
+    pub tiingo: Option<Sender<Request>>,
 }
 
 impl Symbols {
-    pub fn new(requests: Option<Sender<Request>>, usage: Usage) -> Self {
+    pub fn new(mut senders: Senders, store: ReportStore) -> Self {
         Self {
             search: SearchBox::default(),
             results: Vec::new(),
             results_state: ListState::default(),
             entries: Vec::new(),
-            usage,
+            reports: Reports::new(store),
             search_id: 0,
-            requests,
+            queues: Source::ALL
+                .map(|source| Queue {
+                    source,
+                    requests: match source {
+                        Source::Sec => senders.sec.take(),
+                        Source::Tiingo => senders.tiingo.take(),
+                    },
+                    waiting: VecDeque::new(),
+                    in_flight: false,
+                })
+                .into(),
         }
     }
 
@@ -63,22 +91,108 @@ impl Symbols {
             .collect()
     }
 
-    pub fn has_key(&self) -> bool {
-        self.requests.is_some()
+    pub fn has(&self, source: Source) -> bool {
+        let queue = self.queues.iter().find(|q| q.source == source);
+        queue.is_some_and(|q| q.requests.is_some())
     }
 
-    /// Sends a request and counts it. Returns whether it was sent.
-    pub fn send(&mut self, request: Request, shared: &mut Shared) -> bool {
-        let Some(requests) = &self.requests else {
-            shared.status = NO_KEY.into();
+    fn queue(&mut self, source: Source) -> &mut Queue {
+        let queue = self.queues.iter_mut().find(|q| q.source == source);
+        queue.expect("every source has a queue")
+    }
+
+    /// Queues a request. Returns whether it could.
+    fn send(&mut self, source: Source, request: Request, shared: &mut Shared) -> bool {
+        if !self.has(source) {
+            shared.status = source.setup().into();
             return false;
+        }
+        self.queue(source).waiting.push_back(request);
+        self.send_next(source, shared);
+        true
+    }
+
+    fn send_next(&mut self, source: Source, shared: &mut Shared) {
+        let queue = self.queue(source);
+        if queue.in_flight {
+            return;
+        }
+        let (Some(requests), Some(request)) = (&queue.requests, queue.waiting.pop_front()) else {
+            return;
         };
         if requests.send(request).is_err() {
             shared.status = "The download thread has stopped; please restart".into();
-            return false;
+            return;
         }
-        self.usage.add(shared.today);
-        true
+        queue.in_flight = true;
+    }
+
+    /// Notes that an answer has arrived and sends the next request. If a limit
+    /// is reached, returns failed answers for all requests that wait.
+    pub fn on_answer(&mut self, response: &Response, shared: &mut Shared) -> Vec<Response> {
+        let source = response.source();
+        let queue = self.queue(source);
+        queue.in_flight = false;
+        if let Some(failure) = response.failure().filter(|failure| failure.limited) {
+            let waiting = queue.waiting.drain(..);
+            return waiting.map(|r| r.fail(source, failure.clone())).collect();
+        }
+        self.send_next(source, shared);
+        Vec::new()
+    }
+
+    /// Downloads whatever these reports still need.
+    pub fn fetch_reports(&mut self, wanted: &[Key], fetch: Fetch, shared: &mut Shared) {
+        let needed = self.reports.needed(wanted, fetch, shared.today);
+        let mut names: Vec<&str> = Vec::new();
+        let mut missing = None;
+        for (symbol, source) in needed {
+            let request = Request::Reports {
+                symbol: symbol.clone(),
+            };
+            if !self.send(source, request, shared) {
+                missing = Some(source.setup());
+                self.reports.cancel((symbol, source), source.setup());
+            } else if !names.contains(&source.name()) {
+                names.push(source.name());
+            }
+        }
+        if let Some(setup) = missing {
+            shared.status = setup.into();
+        } else if !names.is_empty() {
+            shared.status = format!("Getting data from {}...", names.join(" and "));
+        }
+    }
+
+    pub fn on_reports(
+        &mut self,
+        download: Download,
+        result: Result<NewReports, Failure>,
+        shared: &mut Shared,
+    ) {
+        let result = result.map_err(|failure| failure.message);
+        if let Some(message) = self.reports.on_answer(download, result) {
+            let left: usize = self
+                .queues
+                .iter()
+                .map(|q| q.waiting.len() + usize::from(q.in_flight))
+                .sum();
+            shared.status = match left {
+                0 => message,
+                n => format!("{message} · {n} more to get"),
+            };
+        }
+    }
+
+    /// Forgets reports, for one symbol or all, and stops getting more.
+    pub fn stop_reports(&mut self, symbol: Option<&str>) {
+        self.reports.forget(symbol);
+        for queue in &mut self.queues {
+            queue.waiting.retain(|request| match request {
+                Request::Reports { symbol: id } => symbol.is_some_and(|symbol| symbol != id),
+                Request::Search { .. } => true,
+            });
+        }
     }
 
     /// Handles a key typed in the search box. Returns the key if it means
@@ -92,6 +206,7 @@ impl Symbols {
             }
             self.search_id += 1;
             if self.send(
+                Source::Tiingo,
                 Request::Search {
                     id: self.search_id,
                     text: text.clone(),
@@ -104,7 +219,12 @@ impl Symbols {
         result
     }
 
-    pub fn on_search(&mut self, id: u64, result: Result<Vec<Symbol>, String>, shared: &mut Shared) {
+    pub fn on_search(
+        &mut self,
+        id: u64,
+        result: Result<Vec<Symbol>, Failure>,
+        shared: &mut Shared,
+    ) {
         if id != self.search_id {
             return; // replaced by a newer search
         }
@@ -120,7 +240,7 @@ impl Symbols {
                 }
                 self.results = results;
             }
-            Err(error) => shared.status = format!("Search failed: {error}"),
+            Err(error) => shared.status = format!("Search failed: {}", error.message),
         }
     }
 
@@ -174,6 +294,7 @@ impl Symbols {
             return None;
         }
         let removed = self.entries.remove(index).symbol;
+        self.stop_reports(Some(&removed.id));
         shared.status = format!("Removed {} from Symbols", removed.id);
         Some(removed)
     }

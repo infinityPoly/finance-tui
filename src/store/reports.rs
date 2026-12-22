@@ -8,10 +8,10 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Local};
 
 use super::write_atomically;
-use crate::report::{Report, ReportKind, Table};
+use crate::report::{OLD_FILES, Report, ReportKind, Table};
 
 pub struct ReportStore {
     dir: PathBuf,
@@ -47,11 +47,15 @@ impl ReportStore {
         Ok(dir)
     }
 
-    /// The saved report and the day it was downloaded, if all of it is there.
-    pub fn load(&self, symbol: &str, kind: ReportKind) -> Result<Option<(Report, NaiveDate)>> {
+    /// The saved report and when it was downloaded, if all of it is there.
+    pub fn load(
+        &self,
+        symbol: &str,
+        kind: ReportKind,
+    ) -> Result<Option<(Report, DateTime<Local>)>> {
         let dir = self.symbol_dir(symbol)?;
         let mut tables = Vec::new();
-        let mut oldest = NaiveDate::MAX;
+        let mut oldest = Local::now();
         for file in kind.files() {
             let path = dir.join(file);
             let modified = match fs::metadata(&path) {
@@ -59,7 +63,7 @@ impl ReportStore {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
-            oldest = oldest.min(DateTime::<Local>::from(modified).date_naive());
+            oldest = oldest.min(modified.into());
             tables.push(read_table(&path)?);
         }
         Ok(Some((Report { tables }, oldest)))
@@ -100,7 +104,9 @@ fn read_table(path: &Path) -> Result<Table> {
 /// Deletes only the files this app writes, then the folder if that empties it.
 fn delete_reports_in(dir: &Path) -> Result<usize> {
     let mut count = 0;
-    for file in ReportKind::ALL.iter().flat_map(|kind| kind.files()) {
+    let kinds = ReportKind::LISTED.iter().chain([&ReportKind::Prices]);
+    let files = kinds.flat_map(|kind| kind.files());
+    for file in files.chain(&OLD_FILES) {
         match fs::remove_file(dir.join(file)) {
             Ok(()) => count += 1,
             Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -157,11 +163,12 @@ pub mod tests {
         assert!(store.load("IBM", kind).unwrap().is_none());
         store.save("IBM", kind, &statement()).unwrap();
         let today = Local::now().date_naive();
-        assert_eq!(store.load("IBM", kind).unwrap(), Some((statement(), today)));
+        let (report, fetched) = store.load("IBM", kind).unwrap().unwrap();
+        assert_eq!((report, fetched.date_naive()), (statement(), today));
 
         // The older of the two files decides the date.
         age_file(&dir.0.join("IBM/income_statement_quarterly.csv"), 3);
-        assert!(store.load("IBM", kind).unwrap().unwrap().1 < today);
+        assert!(store.load("IBM", kind).unwrap().unwrap().1.date_naive() < today);
         fs::remove_file(dir.0.join("IBM/income_statement_quarterly.csv")).unwrap();
         assert!(store.load("IBM", kind).unwrap().is_none());
     }

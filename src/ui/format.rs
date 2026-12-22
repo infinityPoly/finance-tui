@@ -68,6 +68,10 @@ pub fn humanize(field: &str) -> String {
         .iter()
         .map(|word| match word.as_str() {
             "eps" | "ebit" | "ebitda" => word.to_uppercase(),
+            "pe" => "P/E".into(),
+            "ps" => "P/S".into(),
+            "pb" => "P/B".into(),
+            "pct" => "%".into(),
             _ => word.clone(),
         })
         .collect::<Vec<_>>()
@@ -98,7 +102,9 @@ mod tests {
         assert_eq!(format_compact(11.57), "11.57");
         assert_eq!(humanize("totalRevenue"), "Total revenue");
         assert_eq!(humanize("reportedEPS"), "Reported EPS");
-        assert_eq!(humanize("eps_estimate_average"), "EPS estimate average");
+        assert_eq!(humanize("pe_ratio"), "P/E ratio");
+        assert_eq!(humanize("gross_margin_pct"), "Gross margin %");
+        assert_eq!(humanize("eps_growth"), "EPS growth");
         assert_eq!(
             humanize("costofGoodsAndServicesSold"),
             "Cost of goods and services sold"

@@ -1,19 +1,23 @@
 //! Fundamental reports: which kinds exist, and their tables.
 
 use chrono::NaiveDate;
+use serde::Deserialize;
 
-use crate::series::Point;
+use crate::{api::Source, series::Point};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReportKind {
     IncomeStatement,
     BalanceSheet,
     CashFlow,
-    Earnings,
-    EarningsEstimates,
-    SharesOutstanding,
+    Eps,
+    Shares,
     Dividends,
     Splits,
+    /// Worked out from other reports, not downloaded.
+    Ratios,
+    /// Daily closing prices, shown in the Stocks tab.
+    Prices,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,16 +26,27 @@ pub enum Period {
     Quarterly,
 }
 
+/// Files that earlier versions of the app wrote, so that deleting still finds
+/// them.
+pub const OLD_FILES: [&str; 5] = [
+    "earnings_annual.csv",
+    "earnings_quarterly.csv",
+    "earnings_estimates_annual.csv",
+    "earnings_estimates_quarterly.csv",
+    "shares_outstanding.csv",
+];
+
 impl ReportKind {
-    pub const ALL: [ReportKind; 8] = [
+    /// The reports to list in the Fundamentals tab, in order.
+    pub const LISTED: [ReportKind; 8] = [
         ReportKind::IncomeStatement,
         ReportKind::BalanceSheet,
         ReportKind::CashFlow,
-        ReportKind::Earnings,
-        ReportKind::EarningsEstimates,
-        ReportKind::SharesOutstanding,
+        ReportKind::Eps,
+        ReportKind::Shares,
         ReportKind::Dividends,
         ReportKind::Splits,
+        ReportKind::Ratios,
     ];
 
     pub fn label(self) -> &'static str {
@@ -39,26 +54,35 @@ impl ReportKind {
             ReportKind::IncomeStatement => "Income statement",
             ReportKind::BalanceSheet => "Balance sheet",
             ReportKind::CashFlow => "Cash flow",
-            ReportKind::Earnings => "Earnings",
-            ReportKind::EarningsEstimates => "Earnings estimates",
-            ReportKind::SharesOutstanding => "Shares outstanding",
+            ReportKind::Eps => "Earnings per share",
+            ReportKind::Shares => "Shares outstanding",
             ReportKind::Dividends => "Dividends",
             ReportKind::Splits => "Splits",
+            ReportKind::Ratios => "Ratios",
+            ReportKind::Prices => "Closing prices",
         }
     }
 
-    /// Alpha Vantage's name for the endpoint.
-    pub fn function(self) -> &'static str {
+    /// Where to download what this report needs, its own source first.
+    pub fn sources(self) -> &'static [Source] {
         match self {
-            ReportKind::IncomeStatement => "INCOME_STATEMENT",
-            ReportKind::BalanceSheet => "BALANCE_SHEET",
-            ReportKind::CashFlow => "CASH_FLOW",
-            ReportKind::Earnings => "EARNINGS",
-            ReportKind::EarningsEstimates => "EARNINGS_ESTIMATES",
-            ReportKind::SharesOutstanding => "SHARES_OUTSTANDING",
-            ReportKind::Dividends => "DIVIDENDS",
-            ReportKind::Splits => "SPLITS",
+            ReportKind::IncomeStatement | ReportKind::BalanceSheet | ReportKind::CashFlow => {
+                &[Source::Sec]
+            }
+            // Splits come with the prices.
+            ReportKind::Eps | ReportKind::Shares | ReportKind::Ratios => {
+                &[Source::Sec, Source::Tiingo]
+            }
+            ReportKind::Dividends | ReportKind::Splits | ReportKind::Prices => &[Source::Tiingo],
         }
+    }
+
+    /// Whether the source's figures ignore later splits.
+    pub fn is_adjusted_here(self) -> bool {
+        matches!(
+            self,
+            ReportKind::Eps | ReportKind::Shares | ReportKind::Dividends
+        )
     }
 
     /// CSV file names, in the same order as `Report::tables`: one, or annual
@@ -73,14 +97,12 @@ impl ReportKind {
                 &["balance_sheet_annual.csv", "balance_sheet_quarterly.csv"]
             }
             ReportKind::CashFlow => &["cash_flow_annual.csv", "cash_flow_quarterly.csv"],
-            ReportKind::Earnings => &["earnings_annual.csv", "earnings_quarterly.csv"],
-            ReportKind::EarningsEstimates => &[
-                "earnings_estimates_annual.csv",
-                "earnings_estimates_quarterly.csv",
-            ],
-            ReportKind::SharesOutstanding => &["shares_outstanding.csv"],
+            ReportKind::Eps => &["eps_annual.csv", "eps_quarterly.csv"],
+            ReportKind::Shares => &["shares_annual.csv", "shares_quarterly.csv"],
             ReportKind::Dividends => &["dividends.csv"],
             ReportKind::Splits => &["splits.csv"],
+            ReportKind::Ratios => &["ratios_annual.csv", "ratios_quarterly.csv"],
+            ReportKind::Prices => &["prices.csv"],
         }
     }
 
@@ -105,14 +127,14 @@ impl Report {
 
 /// One row per period, newest first. Columns keep the API's field names and
 /// the first one is the period's date. Missing values are empty strings.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Table {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
 }
 
 /// Fields that say the same thing for every period, so are not shown as rows.
-const CONSTANT_FIELDS: [&str; 2] = ["reportedCurrency", "horizon"];
+const CONSTANT_FIELDS: [&str; 2] = ["reportedCurrency", "filed"];
 
 impl Table {
     /// Indexes of the columns worth showing: not the date, not constant, and

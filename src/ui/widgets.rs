@@ -133,7 +133,7 @@ pub fn draw_symbol_search(
         frame,
         shared,
         search,
-        " Search symbols (1 request) ",
+        " Search symbols ",
         query,
         focus == Focus::Search,
     );

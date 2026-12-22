@@ -41,6 +41,8 @@ pub struct Plotted {
     pub visible: bool,
     /// Index into the palette; fixed for as long as the series is plotted.
     pub color: usize,
+    /// Adjusted values to use in the overlay view instead.
+    pub adjusted: Option<Vec<Point>>,
 }
 
 impl Plotted {
@@ -48,6 +50,14 @@ impl Plotted {
         match &self.data {
             Data::Ready(points) => points,
             _ => &[],
+        }
+    }
+
+    /// The values to draw in a view.
+    pub fn points_in(&self, view: View) -> &[Point] {
+        match (&self.adjusted, view) {
+            (Some(adjusted), View::Overlay) => adjusted,
+            _ => self.points(),
         }
     }
 }
@@ -59,8 +69,8 @@ pub struct Plot {
     pub view: View,
     /// First chart shown in the separate view. Drawing clamps it.
     pub chart_scroll: usize,
-    /// When set, all data is shown whatever the range, for this reason.
-    pub range_locked: Option<&'static str>,
+    /// Added to the title of the overlay view.
+    pub overlay_note: &'static str,
 }
 
 impl Default for Plot {
@@ -71,20 +81,12 @@ impl Default for Plot {
             scaling: Scaling::Auto,
             view: View::Overlay,
             chart_scroll: 0,
-            range_locked: None,
+            overlay_note: "",
         }
     }
 }
 
 impl Plot {
-    pub fn range(&self) -> Range {
-        if self.range_locked.is_some() {
-            Range::Max
-        } else {
-            self.selected_range
-        }
-    }
-
     pub fn add(&mut self, meta: SeriesMeta, visible: bool, data: Data) {
         let color = (0..)
             .find(|c| self.series.iter().all(|p| p.color != *c))
@@ -94,6 +96,7 @@ impl Plot {
             data,
             visible,
             color,
+            adjusted: None,
         });
     }
 
@@ -106,7 +109,7 @@ impl Plot {
     }
 
     pub fn has_data_in_range(&self, p: &Plotted, today: NaiveDate) -> bool {
-        !self.range().slice(p.points(), today).is_empty()
+        !self.selected_range.slice(p.points(), today).is_empty()
     }
 
     /// Handles the keys that control the plot. Returns whether it used the key.
@@ -137,10 +140,7 @@ impl Plot {
 
     pub fn apply(&mut self, action: Action, shared: &mut Shared) {
         match action {
-            Action::SetRange(range) => match self.range_locked {
-                Some(reason) => shared.status = reason.into(),
-                None => self.selected_range = range,
-            },
+            Action::SetRange(range) => self.selected_range = range,
             Action::SetView(view) => self.view = view,
             Action::CycleScaling if self.view == View::Separate => {
                 shared.status =
@@ -162,7 +162,7 @@ impl Plot {
             .series
             .iter()
             .filter(|p| p.visible)
-            .map(|p| (&p.meta, self.range().slice(p.points(), today)))
+            .map(|p| (&p.meta, self.selected_range.slice(p.points(), today)))
             .filter(|(_, points)| !points.is_empty())
             .collect();
         if series.is_empty() {

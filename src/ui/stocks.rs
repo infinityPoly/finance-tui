@@ -12,11 +12,12 @@ use super::{
     widgets::{draw_symbol_search, marquee, panel, selection_style},
 };
 use crate::{
+    api::Source,
     app::Shared,
     nav::Focus,
     plot::Data,
-    symbols::{NO_KEY, Symbols},
-    tabs::stocks::Stocks,
+    symbols::Symbols,
+    tabs::stocks::{Stocks, last_close},
 };
 
 pub fn hints(stocks: &Stocks) -> &'static str {
@@ -25,9 +26,7 @@ pub fn hints(stocks: &Stocks) -> &'static str {
             "Enter search · Esc leave search · Ctrl+U clear · F1-F3 tabs · Ctrl+C quit"
         }
         Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F3 tabs",
-        _ => {
-            "q quit · Enter plot · p quote · i interval · r reload · w save · d remove · 1-5 v s e"
-        }
+        _ => "q quit · Enter plot · r reload · w save · d remove · 1-5 range · v view · s e",
     }
 }
 
@@ -43,8 +42,8 @@ pub fn draw(
     let [results, list] = Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(side);
     draw_symbol_search(frame, shared, symbols, search, results, stocks.focus);
     draw_symbols(frame, shared, stocks, symbols, list);
-    let hint = if !symbols.has_key() {
-        NO_KEY
+    let hint = if !symbols.has(Source::Tiingo) {
+        Source::Tiingo.setup()
     } else if symbols.entries.is_empty() {
         "Search for a company and press Enter on a result"
     } else {
@@ -61,10 +60,14 @@ fn draw_symbols(
     area: Rect,
 ) {
     let focused = stocks.focus == Focus::List;
-    let block = panel(
-        format!(" Symbols · {} prices ", stocks.interval.label()),
-        focused,
-    );
+    let block = {
+        let closes = stocks.plot.series.iter().filter_map(last_close);
+        let title = match closes.map(|close| close.date).max() {
+            Some(date) => format!(" Symbols · {date} "),
+            None => " Symbols ".into(),
+        };
+        panel(title, focused)
+    };
     shared.hits.list = block.inner(area);
     let width = usize::from(shared.hits.list.width);
     let selected = stocks.list_state.selected().filter(|_| focused);
@@ -84,10 +87,10 @@ fn draw_symbols(
             Some(Data::Failed) => " failed",
             _ => "",
         };
-        let quote = stocks
-            .quotes
-            .get(id)
-            .map(|q| (format!(" {:.2} {:+.2}%", q.price, q.change_percent), q));
+        let quote = plotted.and_then(last_close).map(|close| {
+            let text = format!(" {:.2} {:+.2}%", close.price, close.change_percent);
+            (text, close)
+        });
         let quote_width = quote.as_ref().map_or(0, |(text, _)| text.len());
         let used = 4 + id.len() + quote_width + note.len() + 2;
         let name = if selected == Some(i) {
@@ -96,8 +99,8 @@ fn draw_symbols(
             entry.symbol.name.clone()
         };
         let mut spans = vec![Span::from(star).yellow(), dot, Span::from(id.clone())];
-        if let Some((text, quote)) = quote {
-            let color = if quote.change_percent < 0.0 {
+        if let Some((text, close)) = quote {
+            let color = if close.change_percent < 0.0 {
                 Color::LightRed
             } else {
                 Color::LightGreen

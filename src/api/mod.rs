@@ -1,8 +1,9 @@
 //! Talking to the data providers. Requests run on worker threads, one per
 //! provider, so that neither the UI nor the other provider has to wait.
 
-pub mod alpha_vantage;
 pub mod fred;
+pub mod sec;
+pub mod tiingo;
 
 use std::{
     sync::mpsc::{Receiver, Sender, channel},
@@ -12,7 +13,163 @@ use std::{
 
 use anyhow::Result;
 
+use crate::report::{Report, ReportKind};
+use serde::{Deserialize, Serialize};
+
 const MAX_BODY_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Where the data on stocks comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    Sec,
+    Tiingo,
+}
+
+impl Source {
+    pub const ALL: [Source; 2] = [Source::Sec, Source::Tiingo];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Sec => "the SEC",
+            Source::Tiingo => "Tiingo",
+        }
+    }
+
+    /// The reports that one request brings.
+    pub fn reports(self) -> &'static [ReportKind] {
+        match self {
+            Source::Sec => &[
+                ReportKind::IncomeStatement,
+                ReportKind::BalanceSheet,
+                ReportKind::CashFlow,
+                ReportKind::Eps,
+                ReportKind::Shares,
+            ],
+            Source::Tiingo => &[
+                ReportKind::Prices,
+                ReportKind::Dividends,
+                ReportKind::Splits,
+            ],
+        }
+    }
+
+    pub fn contents(self) -> &'static str {
+        match self {
+            Source::Sec => "reports",
+            Source::Tiingo => "prices",
+        }
+    }
+
+    /// What to do when this source has not been set up.
+    pub fn setup(self) -> &'static str {
+        match self {
+            Source::Sec => "Add SEC_CONTACT=<your email> to .env and restart to get SEC reports",
+            Source::Tiingo => {
+                "Add TIINGO_KEY=<your key> to .env and restart to find stocks and prices"
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Symbol {
+    pub id: String,
+    pub name: String,
+    /// "Equity", "ETF" or "Mutual Fund".
+    pub kind: String,
+    pub region: String,
+    pub currency: String,
+}
+
+impl Symbol {
+    pub fn is_equity(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("equity")
+    }
+}
+
+pub type NewReports = Vec<(ReportKind, Report)>;
+
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    /// For Tiingo only. `id` lets the UI ignore answers to searches it
+    /// has since replaced.
+    Search { id: u64, text: String },
+    /// Everything the source has on a symbol.
+    Reports { symbol: String },
+}
+
+pub enum Response {
+    Search {
+        id: u64,
+        result: Result<Vec<Symbol>, Failure>,
+    },
+    Reports {
+        source: Source,
+        symbol: String,
+        result: Result<NewReports, Failure>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failure {
+    /// Ready to display, so without any API key.
+    pub message: String,
+    /// Whether a request limit is reached, so that more requests are pointless.
+    pub limited: bool,
+}
+
+impl Request {
+    /// The answer to give when a request is not worth sending any more.
+    pub fn fail(self, source: Source, failure: Failure) -> Response {
+        match self {
+            Request::Search { id, .. } => Response::Search {
+                id,
+                result: Err(failure),
+            },
+            Request::Reports { symbol } => Response::Reports {
+                source,
+                symbol,
+                result: Err(failure),
+            },
+        }
+    }
+}
+
+impl Response {
+    pub fn source(&self) -> Source {
+        match self {
+            Response::Search { .. } => Source::Tiingo,
+            Response::Reports { source, .. } => *source,
+        }
+    }
+
+    pub fn failure(&self) -> Option<&Failure> {
+        match self {
+            Response::Search { result, .. } => result.as_ref().err(),
+            Response::Reports { result, .. } => result.as_ref().err(),
+        }
+    }
+}
+
+/// For sources without a search.
+fn handle_reports(
+    source: Source,
+    request: Request,
+    fetch: impl Fn(&str) -> Result<NewReports, Failure>,
+) -> Response {
+    match request {
+        Request::Reports { symbol } => Response::Reports {
+            source,
+            result: fetch(&symbol),
+            symbol,
+        },
+        search => {
+            let message = format!("{} has no symbol search", source.name());
+            let limited = false;
+            search.fail(source, Failure { message, limited })
+        }
+    }
+}
 
 /// Runs `handle` for each request, starting them at least `gap` apart.
 pub fn spawn_worker<Q: Send + 'static, R: Send + 'static>(
@@ -58,10 +215,11 @@ impl Http {
 
     /// Returns the HTTP status and body.
     fn get(&self, url: &str, params: &[(&str, &str)]) -> Result<(u16, String)> {
-        let mut request = self.agent.get(url).query(self.key_param, &self.api_key);
+        let mut request = self.agent.get(url);
         for (name, value) in params {
             request = request.query(name, value);
         }
+        request = request.query(self.key_param, &self.api_key);
         let mut response = request.call()?;
         let body = response
             .body_mut()

@@ -16,11 +16,11 @@ use ratatui::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::{alpha_vantage, fred},
+    api::{Response, fred},
     nav::Focus,
     plot::Action,
-    store::{reports::ReportStore, session::Session, usage::Usage},
-    symbols::Symbols,
+    store::{reports::ReportStore, session::Session},
+    symbols::{Senders, Symbols},
     tabs::{fred::Fred, fundamentals::Fundamentals, stocks::Stocks},
 };
 
@@ -102,11 +102,9 @@ pub struct App {
 
 pub struct Setup {
     pub fred: Sender<fred::Request>,
-    /// `None` when there is no API key.
-    pub alpha_vantage: Option<Sender<alpha_vantage::Request>>,
+    pub stocks: Senders,
     pub today: NaiveDate,
     pub session: Option<Session>,
-    pub usage: Usage,
     pub reports_dir: PathBuf,
 }
 
@@ -127,20 +125,21 @@ impl App {
                 },
             },
             fred: Fred::new(setup.fred),
-            symbols: Symbols::new(setup.alpha_vantage, setup.usage),
+            symbols: Symbols::new(setup.stocks, ReportStore::new(setup.reports_dir)),
             stocks: Stocks::default(),
-            fundamentals: Fundamentals::new(ReportStore::new(setup.reports_dir)),
+            fundamentals: Fundamentals::default(),
             quit: false,
         };
         if let Some(session) = setup.session {
             app.tab = session.tab;
             app.fred.restore(&session, &mut app.shared);
             app.symbols.restore(session.symbols);
-            app.fundamentals.restore(&app.symbols);
+            app.fundamentals.restore(session.compared, &app.symbols);
             if let Some(stocks) = session.stocks {
                 app.stocks.restore(stocks, &app.symbols);
             }
         }
+        app.update_stocks();
         app
     }
 
@@ -153,6 +152,7 @@ impl App {
             tab: self.tab,
             symbols: self.symbols.saved(),
             stocks: Some(self.stocks.session(&self.symbols)),
+            compared: self.fundamentals.compared_and_saved(&self.symbols),
         }
     }
 
@@ -189,26 +189,29 @@ impl App {
         self.fred.on_response(response, &mut self.shared);
     }
 
-    pub fn on_alpha_vantage(&mut self, response: alpha_vantage::Response) {
-        use alpha_vantage::Response;
+    pub fn on_stock_data(&mut self, response: Response) {
+        let dropped = self.symbols.on_answer(&response, &mut self.shared);
+        for response in std::iter::once(response).chain(dropped) {
+            self.on_answer(response);
+        }
+        self.update_stocks();
+    }
+
+    fn update_stocks(&mut self) {
+        if self.tab == Tab::Stocks {
+            self.stocks.update(&mut self.symbols, &mut self.shared);
+        }
+    }
+
+    fn on_answer(&mut self, response: Response) {
         let shared = &mut self.shared;
         match response {
             Response::Search { id, result } => self.symbols.on_search(id, result, shared),
-            Response::Prices {
+            Response::Reports {
+                source,
                 symbol,
-                interval,
                 result,
-            } => {
-                self.stocks.on_prices(&symbol, interval, result, shared);
-            }
-            Response::Quote { symbol, result } => self.stocks.on_quote(symbol, result, shared),
-            Response::Report {
-                symbol,
-                kind,
-                result,
-            } => {
-                self.fundamentals.on_report(symbol, kind, result, shared);
-            }
+            } => self.symbols.on_reports((symbol, source), result, shared),
         }
     }
 
@@ -222,7 +225,8 @@ impl App {
             return;
         }
         if self.tab == Tab::Fundamentals && self.fundamentals.is_confirming() {
-            self.fundamentals.on_confirm_key(key.code, &mut self.shared);
+            self.fundamentals
+                .on_confirm_key(key.code, &mut self.symbols, &mut self.shared);
             return;
         }
         match key.code {
@@ -243,6 +247,7 @@ impl App {
             Tab::Stocks => self.stocks.on_key(key, &mut self.symbols, shared),
             Tab::Fundamentals => self.fundamentals.on_key(key, &mut self.symbols, shared),
         }
+        self.update_stocks();
     }
 
     fn open_tab(&mut self, tab: Tab) {
@@ -253,6 +258,7 @@ impl App {
             // Symbols may have been removed in the other tab.
             self.stocks.drop_removed(&self.symbols);
             self.fundamentals.drop_removed(&self.symbols);
+            self.update_stocks();
         }
     }
 
@@ -272,11 +278,12 @@ impl App {
                 {
                     return self.open_tab(tab);
                 }
-                return match self.tab {
+                match self.tab {
                     Tab::Fred => self.fred.on_click(pos, shared),
                     Tab::Stocks => self.stocks.on_click(pos, &mut self.symbols, shared),
                     Tab::Fundamentals => self.fundamentals.on_click(pos, &mut self.symbols, shared),
-                };
+                }
+                return self.update_stocks();
             }
             _ => return,
         };

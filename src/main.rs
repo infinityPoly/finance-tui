@@ -2,8 +2,11 @@ mod api;
 mod app;
 mod nav;
 mod plot;
+mod ratios;
 mod report;
+mod reports;
 mod series;
+mod splits;
 mod store;
 mod symbols;
 mod tabs;
@@ -25,14 +28,15 @@ use ratatui::{
     },
 };
 
-use api::{alpha_vantage, fred};
+use api::{fred, sec, tiingo};
 use app::{App, Setup};
-use store::{session, usage::Usage};
+use store::session;
+use symbols::Senders;
 
 /// Answers from the download threads.
 struct Responses {
     fred: Receiver<fred::Response>,
-    alpha_vantage: Option<Receiver<alpha_vantage::Response>>,
+    stocks: Vec<Receiver<api::Response>>,
 }
 
 fn key(name: &str) -> Option<String> {
@@ -60,17 +64,18 @@ fn main() -> Result<()> {
     });
 
     let (fred_requests, fred_responses) = fred::spawn(fred_key);
-    let (av_requests, av_responses) = key("ALPHAVANTAGE_KEY").map(alpha_vantage::spawn).unzip();
+    let (sec, sec_responses) = key("SEC_CONTACT").map(sec::spawn).unzip();
+    let (tiingo, tiingo_responses) = key("TIINGO_KEY").map(tiingo::spawn).unzip();
+    let stock_responses = [sec_responses, tiingo_responses];
     let responses = Responses {
         fred: fred_responses,
-        alpha_vantage: av_responses,
+        stocks: stock_responses.into_iter().flatten().collect(),
     };
     let mut app = App::new(Setup {
         fred: fred_requests,
-        alpha_vantage: av_requests,
+        stocks: Senders { sec, tiingo },
         today: chrono::Local::now().date_naive(),
         session,
-        usage: Usage::load(state_dir.map(|dir| dir.join("alpha_vantage_usage.json"))),
         reports_dir: "fundamentals".into(),
     });
     if let Some(problem) = problem {
@@ -124,8 +129,8 @@ fn run(
             app.on_fred(response);
             redraw = true;
         }
-        for response in responses.alpha_vantage.iter().flat_map(|r| r.try_iter()) {
-            app.on_alpha_vantage(response);
+        for response in responses.stocks.iter().flat_map(|r| r.try_iter()) {
+            app.on_stock_data(response);
             redraw = true;
         }
 

@@ -3,21 +3,23 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListItem},
+    widgets::{Block, List, ListItem, Paragraph},
 };
 
 use super::{
     chart::draw_chart,
     format::{format_compact, format_value, humanize},
     layout,
+    plot_panel::{color, draw_plot_panel},
     widgets::{draw_message, draw_symbol_search, marquee, panel, selection_style},
 };
 use crate::{
+    api::Source,
     app::Shared,
     nav::Focus,
-    report::{Period, Table, number},
+    report::{Period, ReportKind, Table, number},
     series::{date_to_x, nearest},
-    symbols::{NO_KEY, Symbols},
+    symbols::Symbols,
     tabs::fundamentals::{Fundamentals, Row},
 };
 
@@ -31,24 +33,34 @@ pub fn hints(tab: &Fundamentals) -> &'static str {
         }
         Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F3 tabs",
         Focus::List => {
-            "q quit · Enter open · a annual/quarterly · w save · d remove · x X delete cache"
+            "q quit · Enter open · Space pick · c compare · w save · d remove · x X clear"
         }
-        Focus::Table => "q quit · Esc back · ↑↓ field · ←→ period · a annual/quarterly · Tab panel",
+        Focus::Table if tab.comparing => {
+            "Esc back · ↑↓ field · c end compare · a period · 1-5 range · v view · s scale"
+        }
+        Focus::Table => {
+            "Esc back · ↑↓ field · ←→ period · a annual/quarterly · c compare · r reload"
+        }
     }
 }
 
+/// Returns the values under the mouse, if it is over a comparison's overlay.
 pub fn draw(
     frame: &mut Frame,
     shared: &mut Shared,
     tab: &mut Fundamentals,
     symbols: &mut Symbols,
     area: Rect,
-) {
+) -> Option<Line<'static>> {
     let [search, side, main] = layout(area);
     let [results, list] = Layout::vertical([Constraint::Fill(2), Constraint::Fill(3)]).areas(side);
     draw_symbol_search(frame, shared, symbols, search, results, tab.focus);
     draw_list(frame, shared, tab, symbols, list);
+    if tab.comparing {
+        return draw_comparison(frame, shared, tab, symbols, main);
+    }
     draw_report(frame, shared, tab, symbols, main);
+    None
 }
 
 fn draw_list(
@@ -75,10 +87,15 @@ fn draw_list(
                     (true, false) => "▸ ",
                     (true, true) => "▾ ",
                 };
+                let picked = match (tab.compared.contains(id), tab.plot.get(id)) {
+                    (true, Some(p)) if tab.comparing => Span::from("● ").fg(color(p)),
+                    (true, _) => Span::from("● "),
+                    (false, _) => Span::from("  "),
+                };
                 let name = if selected == Some(i) {
                     marquee(
                         &entry.symbol.name,
-                        width.saturating_sub(id.len() + 6),
+                        width.saturating_sub(id.len() + 8),
                         step,
                         active,
                     )
@@ -87,6 +104,7 @@ fn draw_list(
                 };
                 Line::from(vec![
                     Span::from(if entry.saved { "★ " } else { "  " }).yellow(),
+                    picked,
                     Span::from(arrow),
                     Span::from(id.clone()).cyan(),
                     Span::from(format!("  {name}")).gray(),
@@ -94,17 +112,23 @@ fn draw_list(
             }
             Row::Report(index, kind) => {
                 let key = (symbols.entries[index].symbol.id.clone(), kind);
-                let note = if tab.loading.contains(&key) {
+                let note = if symbols.reports.is_loading(&key) {
                     "  loading...".to_string()
                 } else {
-                    match tab.loaded.get(&key) {
-                        Some(loaded) if loaded.date == shared.today => "  ✓".to_string(),
-                        Some(loaded) => format!("  {}", loaded.date),
+                    match symbols.reports.get(&key) {
+                        Some(loaded) if !loaded.complete => "  partial".to_string(),
+                        Some(loaded) if loaded.fetched.date_naive() == shared.today => {
+                            "  ✓".to_string()
+                        }
+                        Some(loaded) => format!("  {}", loaded.fetched.date_naive()),
                         None => String::new(),
                     }
                 };
-                let label = Span::from(format!("      {}", kind.label()));
-                let is_open = tab.open.as_ref() == Some(&key);
+                let label = Span::from(format!("    {}", kind.label()));
+                let is_open = tab.open.as_ref() == Some(&key)
+                    || (tab.comparing
+                        && tab.compared.contains(&key.0)
+                        && tab.open.as_ref().is_some_and(|open| open.1 == kind));
                 Line::from(vec![
                     if is_open { label.cyan() } else { label },
                     Span::from(note).gray(),
@@ -129,8 +153,8 @@ fn draw_report(
     let inner = Block::bordered().inner(area);
     let Some(key) = tab.open.clone() else {
         frame.render_widget(panel(" Report ", focused), area);
-        let text = if !symbols.has_key() {
-            NO_KEY
+        let text = if !symbols.has(Source::Tiingo) {
+            Source::Tiingo.setup()
         } else if symbols.entries.is_empty() {
             "Search for a company and press Enter on a result"
         } else {
@@ -147,20 +171,30 @@ fn draw_report(
             " · Quarterly"
         };
     }
-    let Some(loaded) = tab.loaded.get(&key) else {
+    let Some(loaded) = symbols.reports.get(&key) else {
         frame.render_widget(panel(title + " ", focused), area);
-        let text = if tab.loading.contains(&key) {
+        let text = if symbols.reports.is_loading(&key) {
             "Loading..."
         } else {
-            "Not loaded"
+            symbols.reports.problem(&key).unwrap_or("Not loaded")
         };
         return draw_message(frame, inner, text);
     };
-    let table = loaded.report.table(tab.period).clone();
+    let Some(table) = tab.table(symbols) else {
+        return;
+    };
     if let Some(currency) = table.currency() {
         title += &format!(" · {currency}");
     }
-    title += &format!(" · from {} ", loaded.date);
+    title += split_note(key.1, symbols.reports.splits(&key.0).is_some());
+    if !loaded.complete {
+        title += " · prices missing";
+    }
+    let source = match key.1 {
+        ReportKind::Ratios => "calculated",
+        kind => kind.sources()[0].name(),
+    };
+    title += &format!(" · {source}, {} ", loaded.fetched.date_naive());
     frame.render_widget(panel(title, focused), area);
 
     if table.rows.is_empty() {
@@ -175,10 +209,21 @@ fn draw_report(
         Layout::vertical([Constraint::Min(0), Constraint::Length(chart_height)]).areas(inner);
     draw_table(frame, shared, tab, &table, table_area);
     if chart_height > 0 {
-        draw_field_chart(frame, shared, tab, &table, chart_area);
+        let field = tab.selected_field(symbols);
+        draw_field_chart(frame, shared, field, &table, chart_area);
     }
 }
 
+/// Says whether per-share figures are in today's shares.
+fn split_note(kind: ReportKind, splits_known: bool) -> &'static str {
+    match kind {
+        _ if !kind.is_adjusted_here() => "",
+        _ if splits_known => " · split-adjusted",
+        _ => " · NOT split-adjusted",
+    }
+}
+
+/// One report: a column per period.
 fn draw_table(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -186,51 +231,152 @@ fn draw_table(
     table: &Table,
     area: Rect,
 ) {
+    let headers = table
+        .rows
+        .iter()
+        .map(|row| ([row[0].clone(), String::new()], Color::Cyan))
+        .collect();
+    let rows = table.fields().into_iter().map(|column| {
+        let cells = table.rows.iter().map(|row| row[column].clone()).collect();
+        (table.columns[column].clone(), cells)
+    });
+    draw_grid(frame, shared, tab, headers, rows.collect(), area);
+}
+
+/// Several stocks: a column per stock with its latest figures, and a plot of
+/// the selected field.
+fn draw_comparison(
+    frame: &mut Frame,
+    shared: &mut Shared,
+    tab: &mut Fundamentals,
+    symbols: &Symbols,
+    area: Rect,
+) -> Option<Line<'static>> {
+    tab.update_comparison(symbols);
+    let (_, kind) = tab.open.clone()?;
+    let tables = tab.compared_tables(symbols);
+    let [table_area, plot_area] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
+
+    let mut title = format!(" Compare · {}", kind.label());
+    if kind.has_quarterly() {
+        title += match (tab.period, kind) {
+            (Period::Annual, _) => " · Annual",
+            (Period::Quarterly, ReportKind::Ratios) => " · Trailing 4 quarters",
+            (Period::Quarterly, _) => " · Quarterly",
+        };
+    }
+    let splits_known = tables
+        .iter()
+        .all(|(id, table)| table.is_none() || symbols.reports.splits(id).is_some());
+    title += split_note(kind, splits_known);
+    let partial = |id: &String| {
+        symbols
+            .reports
+            .get(&(id.clone(), kind))
+            .is_some_and(|l| !l.complete)
+    };
+    if tables.iter().any(|(id, _)| partial(id)) {
+        title += " · prices missing";
+    }
+    let block = panel(title + " · latest values ", tab.focus == Focus::Table);
+    let inner = block.inner(table_area);
+    frame.render_widget(block, table_area);
+
+    // The latest row may be part of a year, so say when it is from.
+    let headers: Vec<_> = tables
+        .iter()
+        .map(|(id, table)| {
+            let date = table
+                .as_ref()
+                .and_then(|t| t.rows.first())
+                .map(|row| row[0].clone());
+            let missing = if symbols.reports.is_loading(&(id.clone(), kind)) {
+                "loading"
+            } else {
+                "no data"
+            };
+            // In the colour of its line below.
+            let color = tab.plot.get(id).map_or(Color::Cyan, color);
+            let text = [id.clone(), date.unwrap_or_else(|| missing.into())];
+            (text, color)
+        })
+        .collect();
+    let rows = tab.fields(symbols).into_iter().map(|field| {
+        let cells = tables.iter().map(|(_, table)| {
+            let table = table.as_ref()?;
+            let column = table.columns.iter().position(|c| *c == field)?;
+            Some(table.rows.first()?[column].clone())
+        });
+        let cells = cells.map(Option::unwrap_or_default).collect();
+        (field, cells)
+    });
+    draw_grid(frame, shared, tab, headers, rows.collect(), inner);
+    draw_plot_panel(
+        frame,
+        shared,
+        &mut tab.plot,
+        plot_area,
+        "No data for these stocks",
+    )
+}
+
+/// A table of labelled fields. Headers have two lines, of which the second is
+/// left out if it is always empty.
+fn draw_grid(
+    frame: &mut Frame,
+    shared: &mut Shared,
+    tab: &mut Fundamentals,
+    headers: Vec<([String; 2], Color)>,
+    rows: Vec<(String, Vec<String>)>,
+    area: Rect,
+) {
     let width = usize::from(area.width);
     let label_width = (width / 2).min(36);
     let shown = ((width - label_width) / CELL_WIDTH).max(1);
-    tab.first_period = tab.first_period.min(table.rows.len().saturating_sub(shown));
-    let periods = &table.rows[tab.first_period..(tab.first_period + shown).min(table.rows.len())];
+    tab.first_column = tab.first_column.min(headers.len().saturating_sub(shown));
+    let columns = tab.first_column..(tab.first_column + shown).min(headers.len());
 
+    let header_height = if headers.iter().all(|(h, _)| h[1].is_empty()) {
+        1
+    } else {
+        2
+    };
     let [header_area, body] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    let position = if table.rows.len() > shown {
-        format!(
-            "{}-{} of {}",
-            tab.first_period + 1,
-            tab.first_period + periods.len(),
-            table.rows.len()
-        )
+        Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(area);
+    let position = if headers.len() > shown {
+        format!("{}-{} of {}", columns.start + 1, columns.end, headers.len())
     } else {
         String::new()
     };
-    let mut header = format!("{position:label_width$}");
-    for row in periods {
-        header += &format!("{:>CELL_WIDTH$}", row[0]);
-    }
-    frame.render_widget(Line::from(header).cyan(), header_area);
+    let header_lines = [0, 1].map(|line| {
+        let corner = if line == 0 { position.as_str() } else { "" };
+        let mut spans = vec![Span::from(format!("{corner:label_width$}")).cyan()];
+        for (header, color) in &headers[columns.clone()] {
+            spans.push(Span::from(cell(&header[line])).fg(*color));
+        }
+        Line::from(spans)
+    });
+    frame.render_widget(Paragraph::new(header_lines.to_vec()), header_area);
 
     shared.hits.table = body;
     let focused = tab.focus == Focus::Table;
     let selected = tab.table_state.selected();
     let (step, active) = (shared.marquee.step, &mut shared.marquee.active);
-    let items = table.fields().into_iter().enumerate().map(|(i, column)| {
-        let label = humanize(&table.columns[column]);
+    let items = rows.into_iter().enumerate().map(|(i, (field, cells))| {
+        let label = humanize(&field);
         let label = if focused && selected == Some(i) {
             marquee(&label, label_width - 1, step, active)
         } else {
             label.chars().take(label_width - 1).collect()
         };
         let mut line = format!("{label:label_width$}");
-        for row in periods {
-            let text = match number(&row[column]) {
-                Some(value) => format_compact(value),
-                None if row[column].is_empty() => "–".into(),
-                None => row[column].clone(),
+        for text in &cells[columns.clone()] {
+            line += &match number(text) {
+                Some(value) => cell(&format_compact(value)),
+                None if text.is_empty() => cell("–"),
+                None => cell(text),
             };
-            // Keep a blank between columns, even for long text.
-            let text: String = text.chars().take(CELL_WIDTH - 1).collect();
-            line += &format!("{text:>CELL_WIDTH$}");
         }
         ListItem::new(line)
     });
@@ -241,19 +387,32 @@ fn draw_table(
         Style::new().fg(Color::Cyan)
     };
     let list = List::new(items).highlight_style(highlight);
-    frame.render_stateful_widget(list, body, &mut tab.table_state);
+    // Drawing an empty list would drop the selection, which must last until
+    // the data arrives.
+    if !list.is_empty() {
+        frame.render_stateful_widget(list, body, &mut tab.table_state);
+    }
+}
+
+/// Right-aligned, with a blank between columns even for long text.
+fn cell(text: &str) -> String {
+    let text: String = text.chars().take(CELL_WIDTH - 1).collect();
+    format!("{text:>CELL_WIDTH$}")
 }
 
 fn draw_field_chart(
     frame: &mut Frame,
     shared: &Shared,
-    tab: &Fundamentals,
+    field: Option<String>,
     table: &Table,
     area: Rect,
 ) {
     let [title_area, chart_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-    let Some((name, column)) = tab.selected_field() else {
+    let Some(name) = field else {
+        return;
+    };
+    let Some(column) = table.columns.iter().position(|c| *c == name) else {
         return;
     };
     let points = table.points(column);

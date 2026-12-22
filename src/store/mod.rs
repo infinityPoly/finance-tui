@@ -3,7 +3,6 @@
 pub mod export;
 pub mod reports;
 pub mod session;
-pub mod usage;
 
 use std::{
     fs,

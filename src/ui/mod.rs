@@ -1,7 +1,7 @@
 //! Drawing. Also records where things are, for mouse hit testing.
 
 pub mod chart;
-mod format;
+pub mod format;
 mod fred;
 mod fundamentals;
 mod plot_panel;
@@ -16,10 +16,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::{
-    api::alpha_vantage::DAILY_LIMIT,
-    app::{App, Hits, Tab},
-};
+use crate::app::{App, Hits, Tab};
 
 const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 17;
@@ -52,10 +49,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             stocks::draw(frame, shared, &mut app.stocks, &mut app.symbols, body),
             stocks::hints(&app.stocks),
         ),
-        Tab::Fundamentals => {
-            fundamentals::draw(frame, shared, &mut app.fundamentals, &mut app.symbols, body);
-            (None, fundamentals::hints(&app.fundamentals))
-        }
+        Tab::Fundamentals => (
+            fundamentals::draw(frame, shared, &mut app.fundamentals, &mut app.symbols, body),
+            fundamentals::hints(&app.fundamentals),
+        ),
     };
     frame.render_widget(
         readout.unwrap_or_else(|| Line::from(app.shared.status.as_str())),
@@ -77,13 +74,6 @@ fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(Span::styled(label, style), rect);
         app.shared.hits.tabs.push((rect, tab));
         x = rect.right() + 1;
-    }
-    if app.symbols.has_key() {
-        let text = format!(
-            "AV {}/{DAILY_LIMIT}",
-            app.symbols.usage.count(app.shared.today)
-        );
-        frame.render_widget(Line::from(text).gray().right_aligned(), area);
     }
 }
 

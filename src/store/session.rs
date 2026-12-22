@@ -7,10 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::write_atomically;
 use crate::{
-    api::{
-        alpha_vantage::{Interval, Symbol},
-        fred::SeriesMeta,
-    },
+    api::{Symbol, fred::SeriesMeta},
     app::Tab,
     plot::View,
     series::{Range, Scaling},
@@ -30,6 +27,9 @@ pub struct Session {
     pub symbols: Vec<Symbol>,
     #[serde(default)]
     pub stocks: Option<StocksSession>,
+    /// Symbols picked for comparison in the Fundamentals tab.
+    #[serde(default)]
+    pub compared: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,7 +41,6 @@ pub struct SavedSeries {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StocksSession {
     pub plotted: Vec<SavedStock>,
-    pub interval: Interval,
     pub range: Range,
     pub scaling: Scaling,
     pub view: View,
@@ -89,11 +88,11 @@ mod tests {
                     symbol: "IBM".into(),
                     visible: false,
                 }],
-                interval: Interval::Daily,
                 range: Range::Max,
                 scaling: Scaling::Auto,
                 view: View::Overlay,
             }),
+            compared: vec!["IBM".into()],
         };
         save(&path, &session).unwrap();
         assert_eq!(load(&path).unwrap(), Some(session));
@@ -109,5 +108,12 @@ mod tests {
         assert_eq!(session.series[0].meta.id, "GDP");
         assert_eq!(session.tab, Tab::Fred);
         assert!(session.stocks.is_none());
+    }
+
+    #[test]
+    fn sessions_with_the_old_price_intervals_still_load() {
+        let old = r#"{"plotted": [], "interval": "Weekly", "range": "Y5", "scaling": "Auto", "view": "Overlay"}"#;
+        let session: StocksSession = serde_json::from_str(old).unwrap();
+        assert_eq!(session.range, Range::Y5);
     }
 }

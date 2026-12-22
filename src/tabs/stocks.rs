@@ -1,8 +1,9 @@
-//! The Stocks tab: plot closing prices and fetch quotes. Nothing is fetched
-//! until asked for, because the free plan allows few requests a day.
+//! The Stocks tab: plots closing prices. Those of plotted stocks are kept up
+//! to date without asking, which takes one request a day for each.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+use chrono::{DateTime, Local, NaiveDate};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     layout::Position,
@@ -10,14 +11,13 @@ use ratatui::{
 };
 
 use crate::{
-    api::{
-        alpha_vantage::{Interval, Quote, Request, Symbol},
-        fred::SeriesMeta,
-    },
+    api::{Symbol, fred::SeriesMeta},
     app::Shared,
     nav::{Focus, SearchKey, clamp_selection, cycle, item_at, move_selection},
-    plot::{Data, Plot},
-    series::Point,
+    plot::{Data, Plot, Plotted},
+    report::{Period, ReportKind},
+    reports::{Fetch, Key},
+    splits::adjust_prices,
     store::session::{SavedStock, StocksSession},
     symbols::Symbols,
     ui::widgets::RESULT_HEIGHT,
@@ -28,28 +28,42 @@ const ORDER: [Focus; 3] = [Focus::Search, Focus::Results, Focus::List];
 pub struct Stocks {
     pub focus: Focus,
     pub plot: Plot,
-    pub interval: Interval,
     /// Selection in the symbols list.
     pub list_state: ListState,
-    pub quotes: HashMap<String, Quote>,
-    /// Data for plotted symbols at the intervals not shown at the moment.
-    other_intervals: HashMap<(String, Interval), Data>,
-    /// Prices being fetched again while the old ones stay on screen.
-    refreshing: HashSet<(String, Interval)>,
+    /// When the plotted prices were downloaded, to notice newer ones.
+    shown: HashMap<String, DateTime<Local>>,
 }
 
 impl Default for Stocks {
     fn default() -> Self {
         Self {
             focus: Focus::Search,
-            plot: Plot::default(),
-            interval: Interval::default(),
+            plot: Plot {
+                overlay_note: " · split-adjusted",
+                ..Plot::default()
+            },
             list_state: ListState::default(),
-            quotes: HashMap::new(),
-            other_intervals: HashMap::new(),
-            refreshing: HashSet::new(),
+            shown: HashMap::new(),
         }
     }
+}
+
+/// The latest close, and its change from the day before.
+pub struct Close {
+    pub date: NaiveDate,
+    pub price: f64,
+    pub change_percent: f64,
+}
+
+pub fn last_close(p: &Plotted) -> Option<Close> {
+    let last = p.points().last()?;
+    // Adjusted, so that a split does not look like a crash.
+    let [before, now] = p.adjusted.as_ref()?.last_chunk()?;
+    Some(Close {
+        date: last.date,
+        price: last.value,
+        change_percent: (now.value / before.value - 1.0) * 100.0,
+    })
 }
 
 fn meta(symbol: &Symbol) -> SeriesMeta {
@@ -58,8 +72,12 @@ fn meta(symbol: &Symbol) -> SeriesMeta {
         title: symbol.name.clone(),
         units: symbol.currency.clone(),
         units_short: symbol.currency.clone(),
-        frequency_short: String::new(),
+        frequency_short: "D".into(),
     }
+}
+
+fn prices(id: &str) -> Key {
+    (id.to_string(), ReportKind::Prices)
 }
 
 impl Stocks {
@@ -67,7 +85,6 @@ impl Stocks {
         self.plot.selected_range = session.range;
         self.plot.scaling = session.scaling;
         self.plot.view = session.view;
-        self.show_interval(session.interval);
         for stock in session.plotted {
             if let Some(entry) = symbols.entries.iter().find(|e| e.symbol.id == stock.symbol) {
                 self.plot
@@ -94,7 +111,6 @@ impl Stocks {
                     visible: p.visible,
                 })
                 .collect(),
-            interval: self.interval,
             range: self.plot.selected_range,
             scaling: self.plot.scaling,
             view: self.plot.view,
@@ -119,52 +135,30 @@ impl Stocks {
             .map(|e| &e.symbol)
     }
 
-    pub fn on_prices(
-        &mut self,
-        symbol: &str,
-        interval: Interval,
-        result: Result<Vec<Point>, String>,
-        shared: &mut Shared,
-    ) {
-        let data = match result {
-            Ok(points) => {
-                shared.status = format!(
-                    "Loaded {symbol} ({} {} prices)",
-                    points.len(),
-                    interval.label().to_lowercase()
-                );
-                Data::Ready(points)
+    /// Fetches the prices that visible stocks lack, and plots new ones.
+    pub fn update(&mut self, symbols: &mut Symbols, shared: &mut Shared) {
+        let visible = self.plot.series.iter().filter(|p| p.visible);
+        let keys: Vec<Key> = visible.map(|p| prices(&p.meta.id)).collect();
+        symbols.fetch_reports(&keys, Fetch::Automatic, shared);
+        for key in keys {
+            let Some(p) = self.plot.get_mut(&key.0) else {
+                continue;
+            };
+            let Some(loaded) = symbols.reports.get(&key) else {
+                p.data = if symbols.reports.is_loading(&key) {
+                    Data::Loading
+                } else {
+                    Data::Failed
+                };
+                continue;
+            };
+            if self.shown.get(&key.0) != Some(&loaded.fetched) || p.points().is_empty() {
+                let points = loaded.report.table(Period::Annual).points(1);
+                let splits = symbols.reports.splits(&key.0).unwrap_or_default();
+                p.adjusted = Some(adjust_prices(&points, &splits));
+                p.data = Data::Ready(points);
+                self.shown.insert(key.0, loaded.fetched);
             }
-            Err(error) => {
-                shared.status = format!("{symbol}: {error}");
-                Data::Failed
-            }
-        };
-        let refreshed = self.refreshing.remove(&(symbol.to_string(), interval));
-        if refreshed && data == Data::Failed {
-            return; // keep the prices that are there
-        }
-        let Some(p) = self.plot.get_mut(symbol) else {
-            return; // removed while loading
-        };
-        if interval == self.interval {
-            p.data = data;
-        } else {
-            self.other_intervals
-                .insert((symbol.to_string(), interval), data);
-        }
-    }
-
-    pub fn on_quote(&mut self, symbol: String, result: Result<Quote, String>, shared: &mut Shared) {
-        match result {
-            Ok(quote) => {
-                shared.status = format!(
-                    "{symbol}: {} ({:+.2}%) on {}",
-                    quote.price, quote.change_percent, quote.date
-                );
-                self.quotes.insert(symbol, quote);
-            }
-            Err(error) => shared.status = format!("{symbol} quote: {error}"),
         }
     }
 
@@ -186,7 +180,6 @@ impl Stocks {
             KeyCode::Char('/') => self.focus = Focus::Search,
             KeyCode::Tab => self.focus = cycle(&ORDER, self.focus, 1),
             KeyCode::BackTab => self.focus = cycle(&ORDER, self.focus, -1),
-            KeyCode::Char('i') => self.next_interval(shared),
             code if self.focus == Focus::Results => {
                 if let Some(index) = symbols.on_results_key(code, shared) {
                     self.select_opened(index, shared);
@@ -199,7 +192,7 @@ impl Stocks {
     fn select_opened(&mut self, index: usize, shared: &mut Shared) {
         self.focus = Focus::List;
         self.list_state.select(Some(index));
-        shared.status = "Enter plots prices, p gets the latest quote, w saves the symbol".into();
+        shared.status = "Enter plots closing prices, w saves the symbol".into();
     }
 
     fn on_list_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
@@ -218,16 +211,8 @@ impl Stocks {
         };
         match code {
             KeyCode::Enter => self.toggle_plot(&symbol, symbols, shared),
-            KeyCode::Char('r') => self.load(&symbol, symbols, shared),
-            KeyCode::Char('p') => {
-                if symbols.send(
-                    Request::Quote {
-                        symbol: symbol.id.clone(),
-                    },
-                    shared,
-                ) {
-                    shared.status = format!("Getting the latest quote for {}...", symbol.id);
-                }
+            KeyCode::Char('r') => {
+                symbols.fetch_reports(&[prices(&symbol.id)], Fetch::Again, shared);
             }
             KeyCode::Char('w') => {
                 if let Some(index) = self.list_state.selected() {
@@ -248,8 +233,7 @@ impl Stocks {
     /// Drops everything about a symbol that is no longer listed.
     fn forget(&mut self, id: &str) {
         self.plot.series.retain(|p| p.meta.id != id);
-        self.other_intervals.retain(|(symbol, _), _| symbol != id);
-        self.quotes.remove(id);
+        self.shown.remove(id);
     }
 
     /// Catches up with symbols removed in the Fundamentals tab.
@@ -267,73 +251,16 @@ impl Stocks {
         clamp_selection(&mut self.list_state, symbols.entries.len());
     }
 
+    /// `update` then loads the prices, if needed.
     fn toggle_plot(&mut self, symbol: &Symbol, symbols: &mut Symbols, shared: &mut Shared) {
         match self.plot.get_mut(&symbol.id) {
-            Some(p) if matches!(p.data, Data::Ready(_) | Data::Loading) => p.visible = !p.visible,
-            _ => self.load(symbol, symbols, shared),
-        }
-    }
-
-    /// Fetches prices at the current interval. Any already shown stay until
-    /// the new ones arrive.
-    fn load(&mut self, symbol: &Symbol, symbols: &mut Symbols, shared: &mut Shared) {
-        let key = (symbol.id.clone(), self.interval);
-        let current = self.plot.get(&symbol.id).map(|p| &p.data);
-        let has_prices = matches!(current, Some(Data::Ready(_)));
-        if current == Some(&Data::Loading) || self.refreshing.contains(&key) {
-            return;
-        }
-        let request = Request::Prices {
-            symbol: symbol.id.clone(),
-            interval: self.interval,
-        };
-        if !symbols.send(request, shared) {
-            return;
-        }
-        shared.status = format!(
-            "Loading {} prices for {}...",
-            self.interval.label().to_lowercase(),
-            symbol.id
-        );
-        if has_prices {
-            self.refreshing.insert(key);
-            return;
-        }
-        match self.plot.get_mut(&symbol.id) {
-            Some(p) => {
-                p.data = Data::Loading;
+            Some(p) if p.data == Data::Failed => {
                 p.visible = true;
+                symbols.fetch_reports(&[prices(&symbol.id)], Fetch::Asked, shared);
             }
-            None => self.plot.add(meta(symbol), true, Data::Loading),
+            Some(p) => p.visible = !p.visible,
+            None => self.plot.add(meta(symbol), true, Data::Idle),
         }
-    }
-
-    fn next_interval(&mut self, shared: &mut Shared) {
-        self.show_interval(self.interval.next());
-        let waiting = self.plot.series.iter().any(|p| p.data == Data::Idle);
-        let hint = if waiting {
-            ". Press Enter on a symbol to load them"
-        } else {
-            ""
-        };
-        shared.status = format!("{} prices{hint}", self.interval.label());
-    }
-
-    /// Switches interval, keeping what is already loaded for the others.
-    fn show_interval(&mut self, interval: Interval) {
-        let previous = std::mem::replace(&mut self.interval, interval);
-        for p in &mut self.plot.series {
-            let id = p.meta.id.clone();
-            let data = self
-                .other_intervals
-                .remove(&(id.clone(), interval))
-                .unwrap_or(Data::Idle);
-            self.other_intervals
-                .insert((id, previous), std::mem::replace(&mut p.data, data));
-        }
-        self.plot.range_locked = (interval == Interval::Daily).then_some(
-            "Daily prices always show all 100 days the free plan offers; press i for longer ranges",
-        );
     }
 
     pub fn on_click(&mut self, pos: Position, symbols: &mut Symbols, shared: &mut Shared) {

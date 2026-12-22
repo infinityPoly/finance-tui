@@ -1,8 +1,7 @@
-//! The Fundamentals tab: expand a symbol to its reports, and read them.
+//! The Fundamentals tab: read a company's reports, or compare companies.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use chrono::NaiveDate;
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     layout::Position,
@@ -10,13 +9,15 @@ use ratatui::{
 };
 
 use crate::{
-    api::alpha_vantage::Request,
+    api::fred::SeriesMeta,
     app::Shared,
     nav::{Focus, SearchKey, clamp_selection, cycle, item_at, move_selection},
-    report::{Period, Report, ReportKind, Table},
-    store::reports::ReportStore,
+    plot::{Data, Plot},
+    report::{Period, ReportKind, Table},
+    reports::{Fetch, Key},
+    series::Scaling,
     symbols::Symbols,
-    ui::widgets::RESULT_HEIGHT,
+    ui::{format::humanize, widgets::RESULT_HEIGHT},
 };
 
 const ORDER: [Focus; 4] = [Focus::Search, Focus::Results, Focus::List, Focus::Table];
@@ -29,60 +30,77 @@ pub enum Row {
     Report(usize, ReportKind),
 }
 
-pub struct Loaded {
-    pub report: Report,
-    /// The day it was downloaded.
-    pub date: NaiveDate,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 enum Deletion {
     Symbol(String),
     All,
 }
 
-type Key = (String, ReportKind);
-
 pub struct Fundamentals {
     pub focus: Focus,
     /// Selection in the list of symbols and reports.
     pub list_state: ListState,
-    /// The report on the right.
+    /// The report on the right. When comparing, only its kind matters.
     pub open: Option<Key>,
     pub period: Period,
     /// Selected field in the table.
     pub table_state: ListState,
-    /// First period shown in the table. Drawing clamps it.
-    pub first_period: usize,
-    pub loaded: HashMap<Key, Loaded>,
-    pub loading: HashSet<Key>,
+    /// First column shown in the table. Drawing clamps it.
+    pub first_column: usize,
+    /// Whether the right side compares stocks.
+    pub comparing: bool,
+    /// The stocks to compare, in the order they were picked.
+    pub compared: Vec<String>,
+    /// The selected field of each compared stock.
+    pub plot: Plot,
+    /// The scaling of the kind not shown: ratios are comparable as they are,
+    /// but amounts need normalizing.
+    other_scaling: Scaling,
+    plot_has_ratios: bool,
     expanded: HashSet<String>,
     confirming: Option<Deletion>,
-    store: ReportStore,
 }
 
-impl Fundamentals {
-    pub fn new(store: ReportStore) -> Self {
+impl Default for Fundamentals {
+    fn default() -> Self {
         Self {
             focus: Focus::Search,
             list_state: ListState::default(),
             open: None,
             period: Period::Annual,
             table_state: ListState::default(),
-            first_period: 0,
-            loaded: HashMap::new(),
-            loading: HashSet::new(),
+            first_column: 0,
+            comparing: false,
+            compared: Vec::new(),
+            plot: Plot {
+                scaling: Scaling::Indexed,
+                ..Plot::default()
+            },
+            other_scaling: Scaling::Raw,
+            plot_has_ratios: false,
             expanded: HashSet::new(),
             confirming: None,
-            store,
         }
     }
+}
 
-    pub fn restore(&mut self, symbols: &Symbols) {
+impl Fundamentals {
+    pub fn restore(&mut self, compared: Vec<String>, symbols: &Symbols) {
+        self.compared = compared;
         if !symbols.entries.is_empty() {
             self.focus = Focus::List;
             self.list_state.select(Some(0));
         }
+    }
+
+    pub fn compared_and_saved(&self, symbols: &Symbols) -> Vec<String> {
+        let saved = |id: &&String| {
+            symbols
+                .entries
+                .iter()
+                .any(|e| e.saved && e.symbol.id == **id)
+        };
+        self.compared.iter().filter(saved).cloned().collect()
     }
 
     pub fn rows(&self, symbols: &Symbols) -> Vec<Row> {
@@ -90,7 +108,7 @@ impl Fundamentals {
         for (i, entry) in symbols.entries.iter().enumerate() {
             rows.push(Row::Symbol(i));
             if self.expanded.contains(&entry.symbol.id) {
-                rows.extend(ReportKind::ALL.map(|kind| Row::Report(i, kind)));
+                rows.extend(ReportKind::LISTED.map(|kind| Row::Report(i, kind)));
             }
         }
         rows
@@ -105,13 +123,150 @@ impl Fundamentals {
     }
 
     /// The open report's table for the chosen period.
-    pub fn table(&self) -> Option<&Table> {
-        Some(
-            self.loaded
-                .get(self.open.as_ref()?)?
-                .report
-                .table(self.period),
-        )
+    pub fn table(&self, symbols: &Symbols) -> Option<Table> {
+        symbols.reports.table(self.open.as_ref()?, self.period)
+    }
+
+    /// The tables being compared, by symbol. `None` for those not loaded.
+    pub fn compared_tables(&self, symbols: &Symbols) -> Vec<(String, Option<Table>)> {
+        let Some((_, kind)) = &self.open else {
+            return Vec::new();
+        };
+        let table = |id: &String| symbols.reports.table(&(id.clone(), *kind), self.period);
+        self.compared
+            .iter()
+            .map(|id| (id.clone(), table(id)))
+            .collect()
+    }
+
+    /// API names of the fields listed in the table.
+    pub fn fields(&self, symbols: &Symbols) -> Vec<String> {
+        let tables: Vec<Table> = if self.comparing {
+            self.compared_tables(symbols)
+                .into_iter()
+                .filter_map(|(_, table)| table)
+                .collect()
+        } else {
+            self.table(symbols).into_iter().collect()
+        };
+        let mut fields = Vec::new();
+        for table in &tables {
+            for column in table.fields() {
+                if !fields.contains(&table.columns[column]) {
+                    fields.push(table.columns[column].clone());
+                }
+            }
+        }
+        fields
+    }
+
+    pub fn selected_field(&self, symbols: &Symbols) -> Option<String> {
+        self.fields(symbols)
+            .into_iter()
+            .nth(self.table_state.selected()?)
+    }
+
+    /// Brings the comparison's plot in line with the stocks, report and field.
+    pub fn update_comparison(&mut self, symbols: &Symbols) {
+        let Some((_, kind)) = self.open.clone().filter(|_| self.comparing) else {
+            return;
+        };
+        if self.plot_has_ratios != (kind == ReportKind::Ratios) {
+            self.plot_has_ratios = !self.plot_has_ratios;
+            std::mem::swap(&mut self.plot.scaling, &mut self.other_scaling);
+        }
+        let field = self.selected_field(symbols);
+        self.plot
+            .series
+            .retain(|p| self.compared.contains(&p.meta.id));
+        for (id, table) in self.compared_tables(symbols) {
+            if self.plot.get(&id).is_none() {
+                let entry = symbols.entries.iter().find(|e| e.symbol.id == id);
+                let meta = SeriesMeta {
+                    id: id.clone(),
+                    title: entry.map(|e| e.symbol.name.clone()).unwrap_or_default(),
+                    units: String::new(),
+                    units_short: String::new(),
+                    frequency_short: String::new(),
+                };
+                self.plot.add(meta, true, Data::Idle);
+            }
+            let Some(p) = self.plot.get_mut(&id) else {
+                continue;
+            };
+            p.data = match (&table, &field) {
+                (Some(table), Some(field)) => {
+                    let currency = table
+                        .currency()
+                        .map(|c| format!(", {c}"))
+                        .unwrap_or_default();
+                    p.meta.units = humanize(field) + &currency;
+                    let column = table.columns.iter().position(|c| c == field);
+                    Data::Ready(column.map(|c| table.points(c)).unwrap_or_default())
+                }
+                _ if symbols.reports.is_loading(&(id, kind)) => Data::Loading,
+                _ => Data::Failed,
+            };
+        }
+    }
+
+    fn toggle_comparing(&mut self, symbols: &mut Symbols, shared: &mut Shared) {
+        if self.comparing {
+            self.comparing = false;
+            shared.status.clear();
+            // Whatever was open may have changed kind and not be loaded.
+            if let Some(key) = self.open.clone() {
+                symbols.fetch_reports(&[key], Fetch::Automatic, shared);
+            }
+            return;
+        }
+        if self.compared.is_empty() {
+            shared.status =
+                "Pick stocks to compare first: press Space on each in the symbols list".into();
+            return;
+        }
+        self.comparing = true;
+        if self.open.is_none() {
+            self.open = Some((self.compared[0].clone(), ReportKind::Ratios));
+            self.table_state.select(Some(0));
+        }
+        self.first_column = 0;
+        shared.status.clear();
+        self.fetch_compared(symbols, Fetch::Asked, shared);
+    }
+
+    fn fetch_compared(&mut self, symbols: &mut Symbols, fetch: Fetch, shared: &mut Shared) {
+        if let Some((_, kind)) = self.open {
+            let keys: Vec<Key> = self.compared.iter().map(|id| (id.clone(), kind)).collect();
+            symbols.fetch_reports(&keys, fetch, shared);
+        }
+    }
+
+    /// Adds a stock to the comparison, or takes it out.
+    fn toggle_compared(&mut self, index: usize, symbols: &mut Symbols, shared: &mut Shared) {
+        let symbol = &symbols.entries[index].symbol;
+        let id = symbol.id.clone();
+        if !symbol.is_equity() {
+            shared.status = format!(
+                "{id} is not a company stock ({}), so it cannot be compared",
+                symbol.kind
+            );
+        } else if let Some(at) = self.compared.iter().position(|other| *other == id) {
+            self.compared.remove(at);
+            shared.status = format!("{id} left the comparison");
+            self.comparing &= !self.compared.is_empty();
+        } else {
+            self.compared.push(id.clone());
+            if self.comparing {
+                shared.status = format!("{id} joined the comparison");
+                self.fetch_compared(symbols, Fetch::Automatic, shared);
+            } else {
+                shared.status = format!(
+                    "{} picked. Press c to compare them",
+                    self.compared.join(", ")
+                );
+            }
+        }
     }
 
     pub fn selected_id(&self, symbols: &Symbols) -> Option<String> {
@@ -141,11 +296,16 @@ impl Fundamentals {
             }
             return;
         }
+        if self.comparing && self.plot.on_key(key.code, shared) {
+            return;
+        }
         match key.code {
             KeyCode::Char('/') => self.focus = Focus::Search,
             KeyCode::Tab => self.focus = cycle(&ORDER, self.focus, 1),
             KeyCode::BackTab => self.focus = cycle(&ORDER, self.focus, -1),
-            KeyCode::Char('a') => self.toggle_period(shared),
+            KeyCode::Char('a') => self.toggle_period(symbols, shared),
+            KeyCode::Char('c') => self.toggle_comparing(symbols, shared),
+            KeyCode::Char('r') => self.reload(symbols, shared),
             KeyCode::Char('X') => self.ask(Deletion::All, shared),
             code => match self.focus {
                 Focus::Results => {
@@ -153,21 +313,21 @@ impl Fundamentals {
                         self.open_symbol(index, symbols, shared);
                     }
                 }
-                Focus::Table => self.on_table_key(code),
+                Focus::Table => self.on_table_key(code, symbols),
                 _ => self.on_list_key(code, symbols, shared),
             },
         }
     }
 
-    fn on_table_key(&mut self, code: KeyCode) {
-        let fields = self.table().map_or(0, |t| t.fields().len());
+    fn on_table_key(&mut self, code: KeyCode, symbols: &Symbols) {
+        let fields = self.fields(symbols).len();
         match code {
             KeyCode::Up | KeyCode::Char('k') => move_selection(&mut self.table_state, fields, -1),
             KeyCode::Down | KeyCode::Char('j') => move_selection(&mut self.table_state, fields, 1),
             KeyCode::Left | KeyCode::Char('h') => {
-                self.first_period = self.first_period.saturating_sub(1)
+                self.first_column = self.first_column.saturating_sub(1)
             }
-            KeyCode::Right | KeyCode::Char('l') => self.first_period += 1,
+            KeyCode::Right | KeyCode::Char('l') => self.first_column += 1,
             KeyCode::Esc => self.focus = Focus::List,
             _ => {}
         }
@@ -194,6 +354,7 @@ impl Fundamentals {
                 let id = symbols.entries[index].symbol.id.clone();
                 self.open_report((id, kind), symbols, shared);
             }
+            (KeyCode::Char(' '), _) => self.toggle_compared(index, symbols, shared),
             (KeyCode::Char('w'), _) => symbols.toggle_saved(index, shared),
             (KeyCode::Char('x'), _) => {
                 self.ask(
@@ -204,6 +365,8 @@ impl Fundamentals {
             (KeyCode::Char('d'), _) => {
                 if let Some(removed) = symbols.remove(index, shared) {
                     self.expanded.remove(&removed.id);
+                    self.compared.retain(|id| *id != removed.id);
+                    self.comparing &= !self.compared.is_empty();
                     self.close(|id| id == removed.id);
                 }
                 let count = self.rows(symbols).len();
@@ -242,81 +405,34 @@ impl Fundamentals {
     /// Shows a report from memory or from today's files, or else fetches it.
     fn open_report(&mut self, key: Key, symbols: &mut Symbols, shared: &mut Shared) {
         self.focus = Focus::Table;
+        let same_kind = self.open.as_ref().is_some_and(|open| open.1 == key.1);
         if self.open.as_ref() != Some(&key) {
             self.open = Some(key.clone());
-            self.table_state = ListState::default().with_selected(Some(0));
-            self.first_period = 0;
+            self.first_column = 0;
+            if !same_kind {
+                self.table_state = ListState::default().with_selected(Some(0));
+            }
         }
         shared.status.clear();
-        if self.loading.contains(&key)
-            || self
-                .loaded
-                .get(&key)
-                .is_some_and(|l| l.date == shared.today)
-        {
-            return;
-        }
-        // An unreadable file counts as missing, so that it gets replaced.
-        if let Ok(Some((report, date))) = self.store.load(&key.0, key.1) {
-            // An older copy is still worth showing while the new one loads.
-            self.loaded.insert(key.clone(), Loaded { report, date });
-            if date == shared.today {
-                shared.status = "Read from today's CSV files, no request needed".into();
-                return;
-            }
-        }
-        if symbols.send(
-            Request::Report {
-                symbol: key.0.clone(),
-                kind: key.1,
-            },
-            shared,
-        ) {
-            shared.status = format!("Loading {} for {}...", key.1.label().to_lowercase(), key.0);
-            self.loading.insert(key);
+        if self.comparing {
+            self.fetch_compared(symbols, Fetch::Asked, shared);
+        } else {
+            symbols.fetch_reports(&[key], Fetch::Asked, shared);
         }
     }
 
-    pub fn on_report(
-        &mut self,
-        symbol: String,
-        kind: ReportKind,
-        result: Result<Report, String>,
-        shared: &mut Shared,
-    ) {
-        let key = (symbol, kind);
-        if !self.loading.remove(&key) {
-            return; // the symbol was removed or its cache deleted meanwhile
-        }
-        match result {
-            Ok(report) => {
-                shared.status = match self.store.save(&key.0, kind, &report) {
-                    Ok(dir) => format!(
-                        "Saved {} {} to {}",
-                        key.0,
-                        kind.label().to_lowercase(),
-                        dir.display()
-                    ),
-                    Err(error) => format!("Loaded, but could not save the CSV files: {error:#}"),
-                };
-                self.loaded.insert(
-                    key,
-                    Loaded {
-                        report,
-                        date: shared.today,
-                    },
-                );
-            }
-            Err(error) => {
-                shared.status = match self.loaded.get(&key) {
-                    Some(old) => format!("Showing the copy from {}. {error}", old.date),
-                    None => format!("{}: {error}", key.0),
-                };
-            }
+    /// Gets new data for what is on the right.
+    fn reload(&mut self, symbols: &mut Symbols, shared: &mut Shared) {
+        if self.comparing {
+            self.fetch_compared(symbols, Fetch::Again, shared);
+        } else if let Some(key) = self.open.clone() {
+            symbols.fetch_reports(&[key], Fetch::Again, shared);
+        } else {
+            shared.status = "Open a report first, then r gets it again".into();
         }
     }
 
-    fn toggle_period(&mut self, shared: &mut Shared) {
+    fn toggle_period(&mut self, symbols: &Symbols, shared: &mut Shared) {
         if let Some((_, kind)) = &self.open
             && !kind.has_quarterly()
         {
@@ -324,34 +440,26 @@ impl Fundamentals {
             return;
         }
         // The two tables can have different fields, so keep the same one selected.
-        let field = self.selected_field().map(|(name, _)| name);
+        let field = self.selected_field(symbols);
         self.period = match self.period {
             Period::Annual => Period::Quarterly,
             Period::Quarterly => Period::Annual,
         };
-        self.first_period = 0;
-        let index = self.table().and_then(|t| {
-            t.fields()
-                .iter()
-                .position(|&c| Some(&t.columns[c]) == field.as_ref())
-        });
+        self.first_column = 0;
+        let index = self
+            .fields(symbols)
+            .iter()
+            .position(|f| Some(f) == field.as_ref());
         self.table_state.select(Some(index.unwrap_or(0)));
-    }
-
-    /// Name and column of the field selected in the table.
-    pub fn selected_field(&self) -> Option<(String, usize)> {
-        let table = self.table()?;
-        let column = *table.fields().get(self.table_state.selected()?)?;
-        Some((table.columns[column].clone(), column))
     }
 
     fn ask(&mut self, deletion: Deletion, shared: &mut Shared) {
         shared.status = match &deletion {
             Deletion::Symbol(id) => {
-                format!("Delete the saved CSV reports for {id}? y = yes, any other key = no")
+                format!("Delete the saved CSV reports and prices for {id}? y = yes, any other key = no")
             }
             Deletion::All => {
-                "Delete the saved CSV reports for ALL symbols? y = yes, any other key = no".into()
+                "Delete the saved CSV reports and prices for ALL symbols? y = yes, any other key = no".into()
             }
         };
         self.confirming = Some(deletion);
@@ -361,7 +469,7 @@ impl Fundamentals {
         self.confirming.is_some()
     }
 
-    pub fn on_confirm_key(&mut self, code: KeyCode, shared: &mut Shared) {
+    pub fn on_confirm_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let Some(deletion) = self.confirming.take() else {
             return;
         };
@@ -369,10 +477,12 @@ impl Fundamentals {
             shared.status = "Nothing deleted".into();
             return;
         }
-        let result = match &deletion {
-            Deletion::Symbol(id) => self.store.delete(id),
-            Deletion::All => self.store.delete_all(),
+        let symbol = match &deletion {
+            Deletion::Symbol(id) => Some(id.as_str()),
+            Deletion::All => None,
         };
+        symbols.stop_reports(symbol);
+        let result = symbols.reports.delete(symbol);
         self.close(|id| deletion == Deletion::All || deletion == Deletion::Symbol(id.to_string()));
         shared.status = match result {
             Ok(count) => format!("Deleted {count} CSV files"),
@@ -380,12 +490,17 @@ impl Fundamentals {
         };
     }
 
-    /// Forgets reports in memory for the symbols that `matches` picks.
+    /// Closes the open report if `matches` picks its symbol. A comparison goes
+    /// on with the stocks that are left.
     fn close(&mut self, matches: impl Fn(&str) -> bool) {
-        self.loaded.retain(|(id, _), _| !matches(id));
-        self.loading.retain(|(id, _)| !matches(id));
-        if self.open.as_ref().is_some_and(|(id, _)| matches(id)) {
+        if let Some((id, _)) = self.open.as_mut().filter(|(id, _)| matches(id)) {
+            let other = self.compared.iter().find(|id| !matches(id));
+            if let Some(other) = other.filter(|_| self.comparing) {
+                *id = other.clone();
+                return;
+            }
             self.open = None;
+            self.comparing = false;
             if self.focus == Focus::Table {
                 self.focus = Focus::List;
             }
@@ -394,7 +509,9 @@ impl Fundamentals {
 
     pub fn on_click(&mut self, pos: Position, symbols: &mut Symbols, shared: &mut Shared) {
         let hits = &shared.hits;
-        if hits.search.contains(pos) {
+        if let Some(action) = hits.button_at(pos) {
+            self.plot.apply(action, shared);
+        } else if hits.search.contains(pos) {
             self.focus = Focus::Search;
         } else if hits.results.contains(pos) {
             self.focus = Focus::Results;
@@ -426,7 +543,7 @@ impl Fundamentals {
             }
         } else if hits.table.contains(pos) {
             self.focus = Focus::Table;
-            let fields = self.table().map_or(0, |t| t.fields().len());
+            let fields = self.fields(symbols).len();
             if let Some(index) = item_at(hits.table, pos, &self.table_state, fields, 1) {
                 self.table_state.select(Some(index));
             }
@@ -446,8 +563,10 @@ impl Fundamentals {
             let count = self.rows(symbols).len();
             move_selection(&mut self.list_state, count, delta);
         } else if shared.hits.table.contains(pos) {
-            let fields = self.table().map_or(0, |t| t.fields().len());
+            let fields = self.fields(symbols).len();
             move_selection(&mut self.table_state, fields, delta);
+        } else if shared.hits.plot.contains(pos) {
+            self.plot.scroll(delta);
         }
     }
 
@@ -459,6 +578,8 @@ impl Fundamentals {
             .map(|e| e.symbol.id.as_str())
             .collect();
         self.expanded.retain(|id| listed.contains(id.as_str()));
+        self.compared.retain(|id| listed.contains(id.as_str()));
+        self.comparing &= !self.compared.is_empty();
         self.close(|id| !listed.contains(id));
         let count = self.rows(symbols).len();
         clamp_selection(&mut self.list_state, count);

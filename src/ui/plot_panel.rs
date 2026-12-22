@@ -43,12 +43,12 @@ pub fn draw_plot_panel(
     area: Rect,
     empty_hint: &str,
 ) -> Option<Line<'static>> {
-    let (range, today, mouse) = (plot.range(), shared.today, shared.mouse);
+    let (range, today, mouse) = (plot.selected_range, shared.today, shared.mouse);
     let visible: Vec<(&Plotted, &[Point])> = plot
         .series
         .iter()
         .filter(|p| p.visible && matches!(p.data, Data::Ready(_)))
-        .map(|p| (p, range.slice(p.points(), today)))
+        .map(|p| (p, range.slice(p.points_in(plot.view), today)))
         .collect();
 
     let has_data = visible.iter().any(|(_, points)| !points.is_empty());
@@ -99,9 +99,10 @@ pub fn draw_plot_panel(
                     .collect();
                 let (applied, scaled) = scale(&inputs, plot.scaling);
                 title = format!(
-                    " {} · {} ",
+                    " {} · {}{} ",
                     range.label(),
-                    describe_scaling(applied, &visible)
+                    describe_scaling(applied, &visible),
+                    plot.overlay_note
                 );
                 let lines: Vec<_> = visible
                     .iter()
@@ -224,7 +225,7 @@ fn draw_buttons(frame: &mut Frame, shared: &mut Shared, plot: &Plot, area: Rect)
         .map(|&r| {
             (
                 format!(" {} ", r.label()),
-                r == plot.range(),
+                r == plot.selected_range,
                 Action::SetRange(r),
                 false,
             )
