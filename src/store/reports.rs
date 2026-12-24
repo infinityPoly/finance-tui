@@ -7,17 +7,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// anyhow: `bail!` returns an error with a message.
 use anyhow::{Result, bail};
+// chrono: `DateTime<Local>` is a moment in the computer's own time zone.
 use chrono::{DateTime, Local};
 
 use super::write_atomically;
 use crate::report::{OLD_FILES, Report, ReportKind, Table};
 
+/// The folder with the CSV files.
 pub struct ReportStore {
     dir: PathBuf,
 }
 
 impl ReportStore {
+    /// Only remembers the folder. It is made when the first file is saved.
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
     }
@@ -32,6 +36,8 @@ impl ReportStore {
     }
 
     /// Returns the folder the files were written to.
+    /// The csv package turns the rows into text in memory, which is then
+    /// written at once.
     pub fn save(&self, symbol: &str, kind: ReportKind, report: &Report) -> Result<PathBuf> {
         let dir = self.symbol_dir(symbol)?;
         for (file, table) in kind.files().iter().zip(&report.tables) {
@@ -74,6 +80,7 @@ impl ReportStore {
         delete_reports_in(&self.symbol_dir(symbol)?)
     }
 
+    /// Deletes the reports of all symbols and returns how many files that was.
     pub fn delete_all(&self) -> Result<usize> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -91,6 +98,7 @@ impl ReportStore {
     }
 }
 
+/// Reads a CSV file. Its first line has the names of the columns.
 fn read_table(path: &Path) -> Result<Table> {
     let mut reader = csv::Reader::from_path(path)?;
     let columns = reader.headers()?.iter().map(String::from).collect();
@@ -126,6 +134,7 @@ pub mod tests {
     use super::*;
     use crate::store::tests::TempDir;
 
+    /// Makes a small income statement. Tests elsewhere use it too.
     pub fn table(rows: &[[&str; 3]]) -> Table {
         Table {
             columns: ["fiscalDateEnding", "totalRevenue", "netIncome"]
@@ -138,6 +147,7 @@ pub mod tests {
         }
     }
 
+    /// Makes a file look as if it was written some days ago.
     pub fn age_file(path: &Path, days: u64) {
         let time = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
         fs::File::options()
@@ -148,6 +158,7 @@ pub mod tests {
             .unwrap();
     }
 
+    /// A report with an annual table and an empty quarterly one.
     fn statement() -> Report {
         Report {
             tables: vec![
@@ -157,6 +168,7 @@ pub mod tests {
         }
     }
 
+    /// What is saved can be loaded again, unless one of the files is missing.
     #[test]
     fn round_trip_with_dates() {
         let dir = TempDir::new("reports");
@@ -175,6 +187,7 @@ pub mod tests {
         assert!(store.load("IBM", kind).unwrap().is_none());
     }
 
+    /// Files that the app did not write stay, and so do their folders.
     #[test]
     fn deleting_leaves_other_files_alone() {
         let dir = TempDir::new("delete");
@@ -198,6 +211,7 @@ pub mod tests {
         assert!(dir.0.join("readme.txt").exists());
     }
 
+    /// A symbol such as "../x" must not reach files outside the app's folder.
     #[test]
     fn unsafe_symbols_are_refused() {
         let store = ReportStore::new("unused".into());

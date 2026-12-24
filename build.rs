@@ -3,10 +3,13 @@
 
 use std::{fs, process::Command};
 
+/// The Python packages that the SEC script needs, with their versions.
 const REQUIREMENTS: &str = "python/requirements.txt";
 /// A copy of the requirements, which setup.sh leaves when it has succeeded.
 const INSTALLED: &str = "python/.env/installed.txt";
 
+/// Cargo compiles and runs this file before it builds the app. A build script
+/// talks to Cargo by printing lines that start with `cargo::`.
 fn main() {
     // Cargo runs this again when one of these changes or is missing.
     for path in [REQUIREMENTS, "python/setup.sh", INSTALLED] {

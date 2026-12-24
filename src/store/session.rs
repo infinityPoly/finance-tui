@@ -3,6 +3,8 @@
 use std::{fs, io::ErrorKind, path::Path};
 
 use anyhow::Result;
+// serde: `derive` makes these structs readable from and writable to JSON.
+// `#[serde(default)]` fills in a field that an older file does not have.
 use serde::{Deserialize, Serialize};
 
 use super::write_atomically;
@@ -15,6 +17,7 @@ use crate::{
 
 /// The first four fields are the FRED tab's. They came first, so they stay at
 /// the top level and older session files still load.
+/// This is all that is saved. Series data is downloaded again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub series: Vec<SavedSeries>,
@@ -40,6 +43,8 @@ pub struct LoadedLists {
 }
 
 impl LoadedLists {
+    /// The name of the list for a kind. `as_deref` lends the text instead of
+    /// copying it.
     pub fn get(&self, kind: Kind) -> Option<&str> {
         match kind {
             Kind::Fred => self.fred.as_deref(),
@@ -47,6 +52,7 @@ impl LoadedLists {
         }
     }
 
+    /// Remembers the name of a list, or `None` when a tab no longer shows one.
     pub fn set(&mut self, kind: Kind, name: Option<String>) {
         match kind {
             Kind::Fred => self.fred = name,
@@ -55,12 +61,14 @@ impl LoadedLists {
     }
 }
 
+/// A plotted FRED series, and whether it is shown or hidden.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSeries {
     pub meta: SeriesMeta,
     pub visible: bool,
 }
 
+/// What the Stocks tab plots, and how.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StocksSession {
     pub plotted: Vec<SavedStock>,
@@ -69,6 +77,7 @@ pub struct StocksSession {
     pub view: View,
 }
 
+/// A plotted stock, and whether it is shown or hidden.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedStock {
     pub symbol: String,
@@ -76,6 +85,7 @@ pub struct SavedStock {
 }
 
 /// `Ok(None)` when there is no saved session yet.
+/// An `Err` means that the file is there but cannot be read.
 pub fn load(path: &Path) -> Result<Option<Session>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -85,6 +95,7 @@ pub fn load(path: &Path) -> Result<Option<Session>> {
     Ok(Some(serde_json::from_str(&text)?))
 }
 
+/// Writes the session as JSON with line breaks, so that people can read it too.
 pub fn save(path: &Path, session: &Session) -> Result<()> {
     write_atomically(path, &serde_json::to_vec_pretty(session)?)
 }
@@ -94,6 +105,7 @@ mod tests {
     use super::*;
     use crate::store::tests::TempDir;
 
+    /// What is saved can be loaded again, and a damaged file is an error.
     #[test]
     fn round_trip_and_corrupt_file() {
         let dir = TempDir::new("session");
@@ -126,6 +138,7 @@ mod tests {
         assert!(load(&path).is_err());
     }
 
+    /// Files of the first version know nothing about stocks or lists.
     #[test]
     fn sessions_from_before_the_stock_tabs_still_load() {
         let old = r#"{"series": [{"meta": {"id": "GDP", "title": "GDP", "units": "B", "units_short": "B",
@@ -135,6 +148,7 @@ mod tests {
         assert!(session.stocks.is_none());
     }
 
+    /// Fields that no longer exist are ignored.
     #[test]
     fn sessions_with_the_old_price_intervals_still_load() {
         let old = r#"{"plotted": [], "interval": "Weekly", "range": "Y5", "scaling": "Auto", "view": "Overlay"}"#;

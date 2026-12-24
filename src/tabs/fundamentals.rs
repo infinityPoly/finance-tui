@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+// ratatui: keys, a position on the screen, and the selection of a list.
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     layout::Position,
@@ -20,6 +21,7 @@ use crate::{
     ui::{format::humanize, widgets::RESULT_HEIGHT},
 };
 
+/// The panels in the order that Tab goes through them.
 const ORDER: [Focus; 4] = [Focus::Search, Focus::Results, Focus::List, Focus::Table];
 
 /// A row in the list of symbols and their reports.
@@ -30,12 +32,15 @@ pub enum Row {
     Report(usize, ReportKind),
 }
 
+/// Which files to delete, once the user has confirmed it.
 #[derive(Debug, Clone, PartialEq)]
 enum Deletion {
     Symbol(String),
     All,
 }
 
+/// The state of the tab. The symbols and reports are not in it, as Stocks uses
+/// them too.
 pub struct Fundamentals {
     pub focus: Focus,
     /// Selection in the list of symbols and reports.
@@ -64,6 +69,7 @@ pub struct Fundamentals {
 }
 
 impl Default for Fundamentals {
+    /// Starts in the search box, with annual figures and no report open.
     fn default() -> Self {
         Self {
             focus: Focus::Search,
@@ -88,6 +94,7 @@ impl Default for Fundamentals {
 }
 
 impl Fundamentals {
+    /// Brings back the stocks picked in the last session.
     pub fn restore(&mut self, compared: Vec<String>, symbols: &Symbols) {
         self.compared = compared;
         if !symbols.entries.is_empty() {
@@ -96,6 +103,7 @@ impl Fundamentals {
         }
     }
 
+    /// The picked stocks to remember. Unsaved symbols are gone in the next run.
     pub fn compared_and_saved(&self, symbols: &Symbols) -> Vec<String> {
         let saved = |id: &&String| {
             symbols
@@ -106,6 +114,8 @@ impl Fundamentals {
         self.compared.iter().filter(saved).cloned().collect()
     }
 
+    /// The rows of the list as it is now: each symbol, and its reports if
+    /// expanded.
     pub fn rows(&self, symbols: &Symbols) -> Vec<Row> {
         let mut rows = Vec::new();
         for (i, entry) in symbols.entries.iter().enumerate() {
@@ -117,10 +127,12 @@ impl Fundamentals {
         rows
     }
 
+    /// Whether the reports of a symbol are listed below it.
     pub fn is_expanded(&self, id: &str) -> bool {
         self.expanded.contains(id)
     }
 
+    /// The symbol or report that the selection is on.
     fn selected_row(&self, symbols: &Symbols) -> Option<Row> {
         self.rows(symbols).get(self.list_state.selected()?).copied()
     }
@@ -163,6 +175,7 @@ impl Fundamentals {
         fields
     }
 
+    /// The API name of the selected field, which the chart shows.
     pub fn selected_field(&self, symbols: &Symbols) -> Option<String> {
         self.fields(symbols)
             .into_iter()
@@ -213,6 +226,7 @@ impl Fundamentals {
         }
     }
 
+    /// Starts or ends the comparison of the picked stocks.
     fn toggle_comparing(&mut self, symbols: &mut Symbols, shared: &mut Shared) {
         if self.comparing {
             self.comparing = false;
@@ -238,6 +252,7 @@ impl Fundamentals {
         self.fetch_compared(symbols, Fetch::Asked, shared);
     }
 
+    /// Gets the open kind of report for all stocks in the comparison.
     fn fetch_compared(&mut self, symbols: &mut Symbols, fetch: Fetch, shared: &mut Shared) {
         if let Some((_, kind)) = self.open {
             let keys: Vec<Key> = self.compared.iter().map(|id| (id.clone(), kind)).collect();
@@ -272,6 +287,7 @@ impl Fundamentals {
         }
     }
 
+    /// Identifies the selected row, so its text can scroll.
     pub fn selected_id(&self, symbols: &Symbols) -> Option<String> {
         match self.focus {
             Focus::Search => None,
@@ -288,6 +304,9 @@ impl Fundamentals {
         }
     }
 
+    /// Handles a key: first the search box, then the plot's keys while
+    /// comparing, then those of the tab, and last those of the panel with the
+    /// focus.
     pub fn on_key(&mut self, key: KeyEvent, symbols: &mut Symbols, shared: &mut Shared) {
         if self.focus == Focus::Search {
             match symbols.on_search_key(key, shared) {
@@ -324,6 +343,8 @@ impl Fundamentals {
         }
     }
 
+    /// Handles a key in the table: up and down for fields, left and right for
+    /// periods.
     fn on_table_key(&mut self, code: KeyCode, symbols: &Symbols) {
         let fields = self.fields(symbols).len();
         match code {
@@ -338,6 +359,8 @@ impl Fundamentals {
         }
     }
 
+    /// Handles a key in the list. It matches on the key and the row together,
+    /// as some keys do different things on a symbol and on a report.
     fn on_list_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let count = self.rows(symbols).len();
         let page = usize::from(shared.hits.list.height);
@@ -411,6 +434,8 @@ impl Fundamentals {
         }
     }
 
+    /// Selects the row of a symbol. Rows move when others are expanded or
+    /// collapsed.
     fn select_symbol(&mut self, index: usize, symbols: &Symbols) {
         let rows = self.rows(symbols);
         let position = rows.iter().position(|row| *row == Row::Symbol(index));
@@ -433,6 +458,7 @@ impl Fundamentals {
         }
     }
 
+    /// Shows or hides the reports below a symbol.
     fn toggle_expanded(&mut self, index: usize, symbols: &Symbols, shared: &mut Shared) {
         let symbol = &symbols.entries[index].symbol;
         if !symbol.is_equity() {
@@ -490,6 +516,7 @@ impl Fundamentals {
         }
     }
 
+    /// Switches between years and quarters.
     fn toggle_period(&mut self, symbols: &Symbols, shared: &mut Shared) {
         if let Some((_, kind)) = &self.open
             && !kind.has_quarterly()
@@ -511,6 +538,7 @@ impl Fundamentals {
         self.table_state.select(Some(index.unwrap_or(0)));
     }
 
+    /// Asks before deleting files. The next key goes to `on_confirm_key`.
     fn ask(&mut self, deletion: Deletion, shared: &mut Shared) {
         shared.status = match &deletion {
             Deletion::Symbol(id) => {
@@ -523,10 +551,12 @@ impl Fundamentals {
         self.confirming = Some(deletion);
     }
 
+    /// Whether the next key answers that question.
     pub fn is_confirming(&self) -> bool {
         self.confirming.is_some()
     }
 
+    /// Deletes the files if the key was `y`, and does nothing for any other.
     pub fn on_confirm_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let Some(deletion) = self.confirming.take() else {
             return;
@@ -566,6 +596,7 @@ impl Fundamentals {
         }
     }
 
+    /// Finds out what was clicked, from where things were last drawn.
     pub fn on_click(&mut self, pos: Position, symbols: &mut Symbols, shared: &mut Shared) {
         let hits = &shared.hits;
         if let Some(action) = hits.button_at(pos) {
@@ -611,6 +642,8 @@ impl Fundamentals {
         }
     }
 
+    /// Scrolls whatever is under the mouse. `delta` is -1 for up and 1 for
+    /// down.
     pub fn on_wheel(
         &mut self,
         pos: Position,

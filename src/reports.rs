@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+// chrono: `DateTime<Utc>` and `DateTime<Local>` are moments in time, in UTC or
+// in the computer's own time zone. `NaiveDate` is only a day.
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, Utc, Weekday};
 
 use crate::{
@@ -13,10 +15,13 @@ use crate::{
     store::reports::ReportStore,
 };
 
+/// Which report: the symbol and the kind. `type` gives a longer type a short
+/// name.
 pub type Key = (String, ReportKind);
 /// What one download brings: everything a source has on a symbol.
 pub type Download = (String, Source);
 
+/// Why reports are wanted, which decides what to download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fetch {
     /// For the app's own needs. Does not repeat failed downloads.
@@ -27,6 +32,7 @@ pub enum Fetch {
     Again,
 }
 
+/// A report in memory, and how fresh and complete it is.
 pub struct Loaded {
     pub report: Report,
     /// When it was downloaded. For ratios, that of the oldest part.
@@ -35,6 +41,8 @@ pub struct Loaded {
     pub missing: Option<&'static str>,
 }
 
+/// All reports in memory, and what is known about downloads. A `HashMap` finds
+/// a value by its key, and a `HashSet` only knows whether something is in it.
 pub struct Reports {
     loaded: HashMap<Key, Loaded>,
     loading: HashSet<Download>,
@@ -56,6 +64,7 @@ fn last_close(now: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 impl Reports {
+    /// Starts empty. Files are read when their reports are first needed.
     pub fn new(store: ReportStore) -> Self {
         Self {
             loaded: HashMap::new(),
@@ -65,10 +74,12 @@ impl Reports {
         }
     }
 
+    /// A report, if it is in memory.
     pub fn get(&self, key: &Key) -> Option<&Loaded> {
         self.loaded.get(key)
     }
 
+    /// Whether something that this report needs is on its way.
     pub fn is_loading(&self, (symbol, kind): &Key) -> bool {
         let mut sources = kind.sources().iter();
         sources.any(|source| self.loading.contains(&(symbol.clone(), *source)))
@@ -92,6 +103,8 @@ impl Reports {
         sources.find_map(|source| Some(self.failed.get(&(symbol.clone(), *source))?.as_str()))
     }
 
+    /// Whether all that a source has on a symbol is here and still new enough:
+    /// prices from after the last close, and the rest from today.
     fn is_current(&self, (symbol, source): &Download, today: NaiveDate) -> bool {
         source.reports().iter().all(|kind| {
             let loaded = self.loaded.get(&(symbol.clone(), *kind));
@@ -111,6 +124,8 @@ impl Reports {
         })
     }
 
+    /// A company's splits. `None` if they are not known, which is not the same
+    /// as an empty list for a company that never had any.
     pub fn splits(&self, symbol: &str) -> Option<Vec<Split>> {
         let loaded = self.loaded.get(&(symbol.to_string(), ReportKind::Splits))?;
         Some(splits::from_table(loaded.report.table(Period::Annual)))
@@ -192,6 +207,7 @@ impl Reports {
         self.update_ratios_with(&(symbol.clone(), *source));
     }
 
+    /// Puts a report in memory, in place of an older one.
     fn insert(&mut self, key: Key, report: Report, fetched: DateTime<Local>) {
         let loaded = Loaded {
             report,
@@ -208,6 +224,7 @@ impl Reports {
     }
 
     /// Returns a message, unless nobody is waiting for this any more.
+    /// Saves new reports to files. After a failure, older reports stay.
     pub fn on_answer(
         &mut self,
         download: Download,
@@ -261,6 +278,9 @@ impl Reports {
         }
     }
 
+    /// Works out a company's ratios again, once all its SEC reports are there.
+    /// Prices and exchange rates may be missing: then so are the ratios that
+    /// use them.
     fn update_ratios(&mut self, symbol: &str) {
         let get = |kind| self.loaded.get(&(symbol.to_string(), kind));
         let (Some(income), Some(balance), Some(cash_flow), Some(eps), Some(shares)) = (
@@ -332,6 +352,7 @@ impl Reports {
 mod tests {
     use super::*;
 
+    /// Checks the last close before and after 23:00 UTC, and over a weekend.
     #[test]
     fn prices_are_fetched_once_per_close() {
         let last = |now: &str| last_close(now.parse().unwrap()).to_rfc3339();

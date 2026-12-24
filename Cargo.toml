@@ -4,12 +4,23 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# Errors: one type for all of them, with messages added along the way.
 anyhow = "1.0.105"
+# Dates and times. The serde feature lets dates be read from JSON.
 chrono = { version = "0.4.46", features = ["serde"] }
+# Reads and writes CSV files, including quotes and commas inside values.
 csv = "1.4.0"
+# Finds the user's standard folders, for the session and the lists.
 dirs = "7.0.0"
+# Reads the keys in .env into environment variables.
 dotenvy = "0.15.7"
+# Draws the text interface. Comes with crossterm for keys and the mouse.
 ratatui = "0.30.2"
+# Converts Rust types to and from data formats. The derive feature writes
+# that code for a type marked #[derive(Serialize, Deserialize)].
 serde = { version = "1.0.230", features = ["derive"] }
+# The JSON format for serde: answers of the APIs, the session and the lists.
+# preserve_order keeps the fields of JSON objects in their original order.
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# A simple HTTP client that waits for each answer, so no async code is needed.
 ureq = "3.6.0"

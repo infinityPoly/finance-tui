@@ -1,3 +1,6 @@
+//! Draws the FRED tab.
+
+// ratatui: areas, styled text, and rows of a list.
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -13,6 +16,7 @@ use super::{
 };
 use crate::{app::Shared, nav::Focus, plot::Data, tabs::fred::Fred};
 
+/// The keys to show at the bottom, for the panel with the focus.
 pub fn hints(fred: &Fred) -> &'static str {
     match fred.focus {
         Focus::Search => {
@@ -26,6 +30,7 @@ pub fn hints(fred: &Fred) -> &'static str {
 }
 
 /// Returns the values under the mouse, if it is over the overlay plot.
+/// The parts are the search box, the results, the plotted series and the plot.
 pub fn draw(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -63,6 +68,8 @@ pub fn draw(
     draw_plot_panel(frame, shared, &mut fred.plot, main, hint)
 }
 
+/// Lists the plotted series in their colours, and says if one is hidden or
+/// failed.
 fn draw_plotted(frame: &mut Frame, shared: &mut Shared, fred: &mut Fred, area: Rect) {
     let focused = fred.focus == Focus::List;
     let block = panel(" Plotted ", focused);

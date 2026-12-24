@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+// anyhow: errors with a message. serde: reads Tiingo's JSON answers.
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
@@ -15,12 +16,17 @@ use crate::{
     splits::decimals,
 };
 
+/// Where to get prices. The symbol and `/prices` come after it.
 const URL: &str = "https://api.tiingo.com/tiingo/daily";
+/// Where to search for symbols.
 const SEARCH_URL: &str = "https://api.tiingo.com/tiingo/utilities/search";
 /// The free plan allows 50 requests an hour, so there is no hurry.
 const GAP: Duration = Duration::from_millis(500);
+/// The message when the hourly limit is reached. `spawn` also recognizes the
+/// error by it, to stop sending more.
 const LIMIT_ERROR: &str = "Tiingo's request limit is reached; try again in an hour";
 
+/// Starts the thread that searches symbols and gets prices.
 pub fn spawn(api_key: String) -> (Sender<Request>, Receiver<Response>) {
     let http = Http::new("token", api_key);
     super::spawn_worker(GAP, move |request| {
@@ -40,12 +46,15 @@ pub fn spawn(api_key: String) -> (Sender<Request>, Receiver<Response>) {
     })
 }
 
+/// Asks Tiingo for symbols and names that match a text.
 fn search(http: &Http, text: &str) -> Result<Vec<Symbol>> {
     let (status, body) = http.get(SEARCH_URL, &[("query", text), ("limit", "100")])?;
     check(status)?;
     parse_search(&body, text)
 }
 
+/// Turns an HTTP status other than 200 into an error that the user can
+/// understand. `Result<()>` has no data when all is well.
 fn check(status: u16) -> Result<()> {
     match status {
         200 => Ok(()),
@@ -55,6 +64,8 @@ fn check(status: u16) -> Result<()> {
     }
 }
 
+/// One result as Tiingo sends it. An `Option` may be missing or `null` in the
+/// JSON. `rename_all` matches `asset_type` with Tiingo's `assetType`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Found {
@@ -96,6 +107,7 @@ fn parse_search(body: &str, text: &str) -> Result<Vec<Symbol>> {
     Ok(symbols)
 }
 
+/// Downloads a symbol's whole history in one request.
 fn fetch(http: &Http, symbol: &str) -> Result<NewReports> {
     // It becomes part of the address.
     if !symbol
@@ -117,6 +129,9 @@ fn fetch(http: &Http, symbol: &str) -> Result<NewReports> {
     parse(&body)
 }
 
+/// Splits Tiingo's table into three reports: prices, dividends and splits.
+///
+/// The csv package reads it, and takes care of quotes and line ends.
 fn parse(body: &str) -> Result<NewReports> {
     let mut reader = csv::Reader::from_reader(body.as_bytes());
     let headers = reader.headers()?.clone();
@@ -172,6 +187,8 @@ fn parse(body: &str) -> Result<NewReports> {
 mod tests {
     use super::*;
 
+    /// Only days with a dividend or a split go into those reports, newest
+    /// first.
     #[test]
     fn prices_with_a_dividend_and_a_split() {
         let reports = parse(
@@ -186,6 +203,7 @@ mod tests {
         assert_eq!(rows(2), [["2014-06-09", "7"]]);
     }
 
+    /// Foreign, inactive and double entries are left out.
     #[test]
     fn searches_find_us_listings_once_and_the_exact_ticker_first() {
         let item = |ticker: &str, kind: &str, country: &str, active: bool| {
@@ -211,6 +229,7 @@ mod tests {
         assert!(parse_search("oops", "x").is_err());
     }
 
+    /// Tiingo may answer with a sentence in place of a table.
     #[test]
     fn other_answers_are_errors() {
         assert!(parse("You have run over your hourly request allocation.").is_err());

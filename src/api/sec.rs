@@ -10,20 +10,25 @@ use std::{
     time::Duration,
 };
 
+// anyhow: errors with a message. serde: reads the script's JSON answer.
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
 use super::{Failure, NewReports, Request, Response, Source, handle_reports};
 use crate::report::{Report, ReportKind, Table};
 
+/// The Python that `python/setup.sh` installs, only for this app.
 const PYTHON: &str = "python/.env/venv/bin/python";
+/// The script that gets the reports of one company.
 const SCRIPT: &str = "python/sec_reports.py";
 /// Where EdgarTools keeps what it downloaded, to ask the SEC only for news.
 const DATA_DIR: &str = "python/.env/data";
+/// How long to wait before giving up on the script.
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// Each company takes two or three requests, and the SEC allows ten a second.
 const GAP: Duration = Duration::from_secs(1);
 
+/// What the script prints: either `{"reports": ...}` or `{"error": ...}`.
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Answer {
@@ -32,6 +37,7 @@ enum Answer {
 }
 
 /// Each has an annual and a quarterly table.
+/// The fields have the names that the script uses.
 #[derive(Deserialize)]
 struct Statements {
     income_statement: Vec<Table>,
@@ -42,6 +48,7 @@ struct Statements {
 }
 
 /// `contact` is the email address that the SEC asks automated tools to give.
+/// Starts the thread that gets SEC reports.
 pub fn spawn(contact: String) -> (Sender<Request>, Receiver<Response>) {
     super::spawn_worker(GAP, move |request| {
         handle_reports(Source::Sec, request, |symbol| {
@@ -53,6 +60,8 @@ pub fn spawn(contact: String) -> (Sender<Request>, Receiver<Response>) {
     })
 }
 
+/// Runs the script for one symbol. The email address goes into the script's
+/// environment, from where EdgarTools takes it.
 fn fetch(contact: &str, symbol: &str) -> Result<NewReports> {
     if !Path::new(PYTHON).exists() {
         bail!("Python is not set up; run cargo build and look at its warnings");
@@ -67,6 +76,8 @@ fn fetch(contact: &str, symbol: &str) -> Result<NewReports> {
 }
 
 /// Runs a program and returns its output, without touching the terminal.
+/// A second thread reads the output, so that this one can stop waiting after
+/// `timeout` and end the program.
 fn run(mut command: Command, timeout: Duration) -> Result<String> {
     let mut child = command
         .stdin(Stdio::null())
@@ -89,6 +100,7 @@ fn run(mut command: Command, timeout: Duration) -> Result<String> {
     Ok(output.map_err(|_| anyhow!("reading SEC reports took too long"))??)
 }
 
+/// Reads the script's answer, and checks that every table is complete.
 fn parse(output: &str) -> Result<NewReports> {
     let answer = serde_json::from_str(output).context("the SEC script failed")?;
     let statements = match answer {
@@ -118,6 +130,7 @@ fn parse(output: &str) -> Result<NewReports> {
 mod tests {
     use super::*;
 
+    /// A full answer, an error from the script, and no answer at all.
     #[test]
     fn answers_of_the_script() {
         let table = r#"{"columns": ["fiscalDateEnding", "x"], "rows": [["2025-12-31", "1"]]}"#;
@@ -139,6 +152,7 @@ mod tests {
         assert!(parse("").is_err());
     }
 
+    /// A program that takes too long is ended instead of waited for.
     #[test]
     fn programs_that_hang_are_stopped() {
         let mut echo = Command::new("echo");

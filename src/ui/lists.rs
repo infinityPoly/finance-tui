@@ -1,3 +1,7 @@
+//! Draws the Lists tab, and the form that saves a list.
+
+// ratatui: areas, styled text and lists. `Clear` empties an area, so that the
+// form can be drawn over a tab.
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -18,9 +22,11 @@ use crate::{
     tabs::lists::{Current, Lists, Outcome, SaveForm},
 };
 
+/// The keys to show at the bottom.
 pub const HINTS: &str =
     "q quit · Enter load · a add to tab · S save list · d delete · Tab panel · F1-F4";
 
+/// Draws the names on the left and the selected list on the right.
 pub fn draw(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -47,6 +53,7 @@ pub fn note(tab: &Lists, list: &List, current: &Current) -> &'static str {
     }
 }
 
+/// Lists the names of all lists, and marks those that are loaded.
 fn draw_names(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -77,6 +84,7 @@ fn draw_names(
     draw_list(frame, area, block, items, &mut tab.list_state, focused);
 }
 
+/// Shows a list's description, and below it what is in the list.
 fn draw_details(
     frame: &mut Frame,
     shared: &mut Shared,

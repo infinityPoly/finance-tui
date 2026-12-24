@@ -1,5 +1,7 @@
 //! The help of the Fundamentals tab: what the terms on the screen mean.
 
+// ratatui: a `ListItem` may have several lines, here a term and its
+// explanation.
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},

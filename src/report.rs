@@ -1,10 +1,13 @@
 //! Fundamental reports: which kinds exist, and their tables.
 
+// chrono: dates. serde's `Deserialize` lets a `Table` be read from JSON.
 use chrono::NaiveDate;
 use serde::Deserialize;
 
 use crate::{api::Source, series::Point};
 
+/// The kinds of tables the app knows about a stock. `Eq` and `Hash` make it
+/// usable as part of a key in a `HashMap`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReportKind {
     IncomeStatement,
@@ -22,6 +25,7 @@ pub enum ReportKind {
     ExchangeRate,
 }
 
+/// Whether a table has a row for each year or for each quarter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Period {
     Annual,
@@ -51,6 +55,7 @@ impl ReportKind {
         ReportKind::Ratios,
     ];
 
+    /// The name on the screen.
     pub fn label(self) -> &'static str {
         match self {
             ReportKind::IncomeStatement => "Income statement",
@@ -112,17 +117,21 @@ impl ReportKind {
         }
     }
 
+    /// Whether there are two tables, so that `a` can switch between them.
     pub fn has_quarterly(self) -> bool {
         self.files().len() > 1
     }
 }
 
+/// A report's tables: one, or an annual and a quarterly one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub tables: Vec<Table>,
 }
 
 impl Report {
+    /// The table for a period. Reports with a single table always give that
+    /// one.
     pub fn table(&self, period: Period) -> &Table {
         match period {
             Period::Quarterly if self.tables.len() > 1 => &self.tables[1],
@@ -156,6 +165,7 @@ impl Table {
             .collect()
     }
 
+    /// The currency of the amounts, if the table says so.
     pub fn currency(&self) -> Option<&str> {
         let column = self.columns.iter().position(|c| c == "reportedCurrency")?;
         self.rows
@@ -182,6 +192,8 @@ impl Table {
     }
 }
 
+/// Reads a number. `None` for empty text, for other text, and for infinity or
+/// "not a number".
 pub fn number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|v: &f64| v.is_finite())
 }

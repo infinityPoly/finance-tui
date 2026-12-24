@@ -5,7 +5,11 @@ use std::{
     time::Duration,
 };
 
+// anyhow: `bail!` returns an error at once, `anyhow!` makes one, and `context`
+// adds a message to an error that comes from elsewhere.
 use anyhow::{Context, Result, anyhow, bail};
+// serde: `Deserialize` turns JSON into the structs below. `DeserializeOwned`
+// means any type that can be read without borrowing from the text.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{Failure, Http, NewReports, Source, handle_reports};
@@ -14,8 +18,11 @@ use crate::{
     series::Point,
 };
 
+/// The start of the address of every request.
 const BASE_URL: &str = "https://api.stlouisfed.org/fred";
 
+/// What FRED says about a series, apart from its values. The names of the
+/// fields are those in FRED's JSON, so serde can match them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeriesMeta {
     pub id: String,
@@ -25,6 +32,7 @@ pub struct SeriesMeta {
     pub frequency_short: String,
 }
 
+/// What the FRED tab asks the download thread to do.
 pub enum Request {
     /// `id` lets the UI ignore answers to searches it has since replaced.
     Search {
@@ -48,6 +56,8 @@ pub enum Response {
     },
 }
 
+/// Starts the thread that searches and loads series for the FRED tab. `move`
+/// gives the closure its own `http`, as it runs on another thread.
 pub fn spawn(api_key: String) -> (Sender<Request>, Receiver<Response>) {
     let http = Http::new("api_key", api_key);
     super::spawn_worker(Duration::ZERO, move |request| match request {
@@ -105,6 +115,7 @@ fn rate_series(currency: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+/// Downloads the rate of a currency, in the form of a report.
 fn exchange_rate(http: &Http, currency: &str) -> Result<NewReports> {
     let (series, inverse) =
         rate_series(currency).ok_or_else(|| anyhow!("FRED has no daily rate for {currency}"))?;
@@ -125,27 +136,33 @@ fn rate_table(points: Vec<Point>, inverse: bool) -> Table {
     }
 }
 
+/// The answer to a search. Parts of the JSON that are not named here are
+/// ignored.
 #[derive(Deserialize)]
 struct SearchBody {
     seriess: Vec<SeriesMeta>, // sic: FRED's spelling
 }
 
+/// The answer to a request for a series' values.
 #[derive(Deserialize)]
 struct ObservationsBody {
     observations: Vec<Observation>,
 }
 
+/// One value. FRED sends it as text, as it may be missing.
 #[derive(Deserialize)]
 struct Observation {
     date: chrono::NaiveDate,
     value: String,
 }
 
+/// What FRED sends when something is wrong with a request.
 #[derive(Deserialize)]
 struct ErrorBody {
     error_message: String,
 }
 
+/// Finds up to 50 series, the best match first.
 fn search(http: &Http, text: &str) -> Result<Vec<SeriesMeta>> {
     let params = [
         ("search_text", text),
@@ -159,6 +176,7 @@ fn search(http: &Http, text: &str) -> Result<Vec<SeriesMeta>> {
     Ok(found)
 }
 
+/// Downloads all values of a series, oldest first.
 fn observations(http: &Http, series_id: &str) -> Result<Vec<Point>> {
     parse_observations(get(
         http,
@@ -167,6 +185,8 @@ fn observations(http: &Http, series_id: &str) -> Result<Vec<Point>> {
     )?)
 }
 
+/// Sends a request and reads the JSON answer as a `T`. The caller chooses `T`,
+/// for example with `get::<SearchBody>`.
 fn get<T: DeserializeOwned>(http: &Http, path: &str, params: &[(&str, &str)]) -> Result<T> {
     let params = [params, &[("file_type", "json")]].concat();
     let (status, body) = http.get(&format!("{BASE_URL}/{path}"), &params)?;
@@ -180,6 +200,8 @@ fn get<T: DeserializeOwned>(http: &Http, path: &str, params: &[(&str, &str)]) ->
     }
 }
 
+/// Turns the text values into numbers. Collecting into a `Result` stops at the
+/// first value that is not a number.
 fn parse_observations(body: ObservationsBody) -> Result<Vec<Point>> {
     body.observations
         .into_iter()
@@ -201,6 +223,7 @@ fn parse_observations(body: ObservationsBody) -> Result<Vec<Point>> {
 mod tests {
     use super::*;
 
+    /// Days without a value are left out, not counted as zero.
     #[test]
     fn skips_missing_values() {
         let json = r#"{"observations":[
@@ -214,6 +237,7 @@ mod tests {
         );
     }
 
+    /// FRED gives some rates the other way round, such as dollars per euro.
     #[test]
     fn rates_are_what_a_dollar_buys() {
         let point = |date: &str, value| Point {

@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+// ratatui: keys, a position on the screen, and the selection of a list.
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     layout::Position,
@@ -23,6 +24,7 @@ pub struct Current {
 }
 
 impl Current {
+    /// What the tab for this kind holds.
     pub fn of(&self, kind: Kind) -> &List {
         match kind {
             Kind::Fred => &self.fred,
@@ -32,6 +34,7 @@ impl Current {
 }
 
 /// What the user wants done to a tab.
+/// This tab cannot reach the others, so it returns this for `App` to carry out.
 pub enum Wanted {
     /// Show a list instead of what is there.
     Load(List),
@@ -41,12 +44,15 @@ pub enum Wanted {
     Clear(Kind),
 }
 
+/// What the user must confirm first. `unsaved` says how much would be lost,
+/// such as "3 series".
 enum Question {
     Replace { list: List, unsaved: String },
     Clear { kind: Kind, unsaved: String },
     Delete { name: String, premade: bool },
 }
 
+/// What the user has typed so far in the form that saves a list.
 pub struct SaveForm {
     /// What will be saved.
     pub list: List,
@@ -57,12 +63,15 @@ pub struct SaveForm {
 
 /// What saving under a name would do.
 pub enum Outcome {
+    /// It will work, and this says how.
     Fine(String),
     /// It replaces a list other than the loaded one.
     Warning(String),
+    /// It cannot be saved, and this says why.
     Impossible(String),
 }
 
+/// The state of the tab, and of the form and questions that other tabs open.
 pub struct Lists {
     pub focus: Focus,
     pub library: Library,
@@ -75,6 +84,8 @@ pub struct Lists {
 }
 
 impl Lists {
+    /// Opens the lists and selects the first. `path` is the file with the
+    /// user's own.
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
             focus: Focus::List,
@@ -87,6 +98,7 @@ impl Lists {
         }
     }
 
+    /// The list that the selection is on.
     pub fn selected(&self) -> Option<&List> {
         let index = self.list_state.selected()?;
         self.library.all().get(index).copied()
@@ -97,6 +109,7 @@ impl Lists {
         self.library.find(self.loaded.get(kind)?)
     }
 
+    /// Whether this is the list that its tab shows.
     pub fn is_loaded(&self, list: &List) -> bool {
         self.loaded(list.kind())
             .is_some_and(|l| l.is_called(&list.name))
@@ -116,6 +129,7 @@ impl Lists {
         self.question.is_some()
     }
 
+    /// The question as text for the status line.
     pub fn question(&self) -> Option<String> {
         Some(match self.question.as_ref()? {
             Question::Replace { list, unsaved } => format!(
@@ -136,6 +150,8 @@ impl Lists {
         })
     }
 
+    /// Handles the key that answers a question. `take` moves the question out
+    /// and leaves `None`, so any key ends it.
     pub fn on_answer(&mut self, code: KeyCode, shared: &mut Shared) -> Option<Wanted> {
         shared.status = "Nothing changed".into();
         match (self.question.take()?, code) {
@@ -156,6 +172,8 @@ impl Lists {
         }
     }
 
+    /// Handles a key in this tab. Returns what is to be done to another tab, if
+    /// anything.
     pub fn on_key(
         &mut self,
         code: KeyCode,
@@ -189,6 +207,7 @@ impl Lists {
         None
     }
 
+    /// Goes between the lists and the contents of the selected one.
     fn switch_focus(&mut self) {
         if self.focus == Focus::Table {
             self.focus = Focus::List;
@@ -208,6 +227,8 @@ impl Lists {
     }
 
     /// Asks first if that would lose something that is in no list.
+    /// This is for the selected list. `None` means that nothing is to be done
+    /// yet.
     fn load(&mut self, current: &Current) -> Option<Wanted> {
         let list = self.selected()?.clone();
         let Some(unsaved) = self.unsaved(current.of(list.kind())) else {
@@ -218,6 +239,7 @@ impl Lists {
     }
 
     /// Asks first if that would lose something that is in no list.
+    /// `there` is what the tab holds.
     pub fn clear(&mut self, there: &List) -> Option<Wanted> {
         let kind = there.kind();
         let Some(unsaved) = self.unsaved(there) else {
@@ -234,6 +256,7 @@ impl Lists {
         (count > 0 && !is_saved).then(|| there.kind().count(count))
     }
 
+    /// Asks before deleting the selected list, if it is the user's own.
     fn ask_to_delete(&mut self, shared: &mut Shared) {
         let Some(name) = self.selected().map(|l| l.name.clone()) else {
             return;
@@ -272,6 +295,7 @@ impl Lists {
         None
     }
 
+    /// Scrolls the panel under the mouse.
     pub fn on_wheel(&mut self, pos: Position, delta: isize, shared: &Shared) {
         if shared.hits.table.contains(pos) {
             let count = self.selected().map_or(0, |l| l.items().len());
@@ -302,6 +326,7 @@ impl Lists {
         });
     }
 
+    /// Tells what Enter would do in the form as it is now.
     pub fn outcome(&self, form: &SaveForm) -> Outcome {
         let name = form.name.query.trim();
         let kind = form.list.kind();
@@ -327,6 +352,7 @@ impl Lists {
     }
 
     /// Returns the kind of a list that was saved.
+    /// Handles a key while the form is open.
     pub fn on_form_key(&mut self, key: KeyEvent, shared: &mut Shared) -> Option<Kind> {
         let form = self.form.as_mut()?;
         match key.code {
@@ -348,6 +374,8 @@ impl Lists {
         None
     }
 
+    /// Saves the list. If that fails, the form stays open so that nothing typed
+    /// is lost.
     fn save(&mut self, shared: &mut Shared) -> Option<Kind> {
         let form = self.form.take()?;
         if matches!(self.outcome(&form), Outcome::Impossible(_)) {

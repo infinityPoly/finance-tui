@@ -1,14 +1,19 @@
 //! Moving around: focus, the search box, list selection and hit testing.
 
+// ratatui: `KeyEvent` is a key press, `Rect` an area of the screen, and
+// `ListState` which row of a list is selected and how far it is scrolled.
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Position, Rect},
     widgets::ListState,
 };
 
+/// The panel that gets the keys. It has a coloured border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    /// The box to type a search in.
     Search,
+    /// What a search has found.
     Results,
     /// The tab's own list: plotted series, symbols, or symbols with reports.
     List,
@@ -22,19 +27,27 @@ pub fn cycle(order: &[Focus], current: Focus, delta: isize) -> Focus {
     order[(index + delta).rem_euclid(order.len() as isize) as usize]
 }
 
+/// A line of text that the user can edit. The form for saving lists uses it
+/// too.
 #[derive(Default)]
 pub struct SearchBox {
     pub query: String,
 }
 
+/// What a key did in the search box, so that the tab can react.
 pub enum SearchKey {
+    /// Enter: start the search.
     Submit,
+    /// Leave for the panel after it.
     Next,
+    /// Leave for the panel before it.
     Previous,
+    /// Stay in the box.
     Edited,
 }
 
 impl SearchBox {
+    /// Handles a key while the user is typing. Ctrl+U clears the text.
     pub fn on_key(&mut self, key: KeyEvent) -> SearchKey {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('u') {
@@ -56,6 +69,8 @@ impl SearchBox {
     }
 }
 
+/// Moves the selection by `delta` rows, but not past either end. Selects the
+/// first row if there was none.
 pub fn move_selection(state: &mut ListState, len: usize, delta: isize) {
     if len > 0 {
         let next = state

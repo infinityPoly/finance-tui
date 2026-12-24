@@ -1,8 +1,15 @@
 //! Pure functions for slicing, scaling and looking up time series.
 
+// chrono: dates and times. `NaiveDate` is a day without a time zone.
 use chrono::{Datelike, Months, NaiveDate};
+// serde: converts Rust types to and from formats such as JSON. Deriving
+// `Serialize` and `Deserialize` on a type writes that code for us.
 use serde::{Deserialize, Serialize};
 
+/// One value of a time series, such as an index in a month or a price on a day.
+///
+/// `derive` writes common abilities for us: `Debug` prints it with `{:?}`,
+/// `Clone` and `Copy` duplicate it, and `PartialEq` allows `==`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub date: NaiveDate,
@@ -14,10 +21,14 @@ pub fn date_to_x(date: NaiveDate) -> f64 {
     f64::from(date.num_days_from_ce())
 }
 
+/// The opposite of `date_to_x`, to the nearest day. `None` if the number is too
+/// large to be a date.
 pub fn x_to_date(x: f64) -> Option<NaiveDate> {
     NaiveDate::from_num_days_from_ce_opt(x.round() as i32)
 }
 
+/// How far back a plot goes. An enum is a type with a fixed set of values, here
+/// one for each button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Range {
     Y1,
@@ -28,8 +39,11 @@ pub enum Range {
 }
 
 impl Range {
+    /// All ranges, in the order of their buttons and of the keys 1 to 5.
     pub const ALL: [Range; 5] = [Range::Y1, Range::Y2, Range::Y5, Range::Y10, Range::Max];
 
+    /// The text on the button. `&'static str` is text that is part of the
+    /// program itself, so it can be used for as long as the program runs.
     pub fn label(self) -> &'static str {
         match self {
             Range::Y1 => "1Y",
@@ -53,6 +67,8 @@ impl Range {
     }
 
     /// The part of `points` (sorted by date) that falls in this range.
+    /// Returns a slice, which is a view into the same data, so nothing is
+    /// copied.
     pub fn slice(self, points: &[Point], today: NaiveDate) -> &[Point] {
         match self.start(today) {
             Some(start) => &points[points.partition_point(|p| p.date < start)..],
@@ -61,15 +77,22 @@ impl Range {
     }
 }
 
+/// How series with different units share one axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scaling {
+    /// Raw if all units are the same, else indexed.
     Auto,
+    /// The values as they are.
     Raw,
+    /// Each series starts at 100, to compare growth.
     Indexed,
+    /// Each series runs from 0 (its lowest value) to 100 (its highest).
     MinMax,
 }
 
 impl Scaling {
+    /// The scaling that the `s` key goes to. A `match` must cover every value,
+    /// so the compiler tells us if we forget a new one here.
     pub fn next(self) -> Self {
         match self {
             Scaling::Auto => Scaling::Raw,
@@ -79,6 +102,7 @@ impl Scaling {
         }
     }
 
+    /// The name on the screen.
     pub fn label(self) -> &'static str {
         match self {
             Scaling::Auto => "Auto",
@@ -92,13 +116,18 @@ impl Scaling {
 /// The scaling that was really used, after resolving `Auto` and fallbacks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Applied {
+    /// Values as they are.
     Raw,
+    /// Values relative to those on the date `base`, which are 100.
     Indexed { base: NaiveDate },
+    /// Values between 0 and 100. `fallback` tells that indexing was wanted, but
+    /// did not work for these series.
     MinMax { fallback: bool },
 }
 
 /// Scales series for a shared axis. Each input is (points in range, units).
 /// Empty series are ignored and give empty output.
+/// The result has one list of (x, y) pairs for each series, in the same order.
 pub fn scale(series: &[(&[Point], &str)], scaling: Scaling) -> (Applied, Vec<Vec<(f64, f64)>>) {
     let mut units = series
         .iter()
@@ -182,6 +211,8 @@ fn index_bases(series: &[(&[Point], &str)]) -> Option<(NaiveDate, Vec<f64>)> {
     Some((base, values))
 }
 
+/// The lowest and highest value, or `None` if there are none. `impl Iterator`
+/// means that it takes any iterator over numbers, whatever made it.
 pub fn min_max(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
     values.fold(None, |acc, v| match acc {
         None => Some((v, v)),
@@ -199,24 +230,30 @@ pub fn nearest(points: &[Point], x: f64) -> Option<Point> {
     })
 }
 
+// Only compiled for `cargo test`, which runs every function marked `#[test]`.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A date from text such as "2024-06-15".
     fn d(s: &str) -> NaiveDate {
         s.parse().unwrap()
     }
 
+    /// Makes a series from dates and values.
     fn pts(list: &[(&str, f64)]) -> Vec<Point> {
         list.iter()
             .map(|&(s, value)| Point { date: d(s), value })
             .collect()
     }
 
+    /// Only the y values of what `scale` returns.
     fn ys(points: &[(f64, f64)]) -> Vec<f64> {
         points.iter().map(|p| p.1).collect()
     }
 
+    /// A range of one year includes the same day a year ago, also around 29
+    /// February.
     #[test]
     fn range_includes_its_first_day() {
         let p = pts(&[
@@ -231,6 +268,7 @@ mod tests {
         assert_eq!(Range::Y1.start(d("2024-02-29")), Some(d("2023-02-28")));
     }
 
+    /// Auto shows real values for equal units and indexes different ones.
     #[test]
     fn auto_depends_on_units() {
         let a = pts(&[("2020-01-01", 4.0), ("2021-01-01", 8.0)]);
@@ -250,6 +288,7 @@ mod tests {
         assert_eq!(ys(&out[1]), [100.0, 150.0]);
     }
 
+    /// A series that is still empty must not switch the others to indexed.
     #[test]
     fn series_without_data_do_not_affect_auto() {
         let a = pts(&[("2020-01-01", 4.0)]);
@@ -258,6 +297,7 @@ mod tests {
         assert!(out[1].is_empty());
     }
 
+    /// Series that start at different times are 100 where the last one starts.
     #[test]
     fn index_base_is_first_common_date() {
         let a = pts(&[
@@ -277,6 +317,8 @@ mod tests {
         assert_eq!(ys(&out[1]), [100.0, 200.0]);
     }
 
+    /// Indexing divides by the first value, so it needs one above zero, and a
+    /// date that the series share.
     #[test]
     fn indexing_falls_back_to_min_max() {
         let normal = pts(&[("2020-01-01", 1.0), ("2021-01-01", 3.0)]);
@@ -290,6 +332,8 @@ mod tests {
         }
     }
 
+    /// A series that never changes is drawn in the middle, without dividing by
+    /// zero.
     #[test]
     fn min_max_centres_flat_series() {
         let flat = pts(&[("2020-01-01", 7.0), ("2021-01-01", 7.0)]);
@@ -298,6 +342,8 @@ mod tests {
         assert_eq!(ys(&out[0]), [50.0, 50.0]);
     }
 
+    /// Finds the closest point, also for dates before the first or after the
+    /// last.
     #[test]
     fn nearest_point() {
         let p = pts(&[("2020-01-01", 1.0), ("2020-01-11", 2.0)]);

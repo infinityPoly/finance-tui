@@ -1,5 +1,8 @@
 //! Line charts with axes and a mouse crosshair.
 
+// ratatui: a `Canvas` draws lines and points at any coordinates. With
+// `Marker::Braille`, each character holds 2 x 4 dots, which makes the lines
+// finer.
 use ratatui::{
     Frame,
     layout::{Position, Rect},
@@ -147,6 +150,7 @@ fn nice_ticks(lo: f64, hi: f64, target: usize) -> (Vec<f64>, f64) {
 mod tests {
     use super::*;
 
+    /// Axis labels are at steps of 1, 2 or 5, or ten times those, and so on.
     #[test]
     fn ticks_are_round_numbers() {
         assert_eq!(

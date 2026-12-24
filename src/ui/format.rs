@@ -1,6 +1,8 @@
 //! Turning numbers and field names into text.
 
 /// `largest` picks the suffix, so that all labels on an axis share it.
+/// The text of a value on an axis, such as "12.5K". `step` is the distance
+/// between labels, and decides how many decimals they need.
 pub fn format_tick(value: f64, step: f64, largest: f64) -> String {
     let (divisor, suffix) = match largest {
         v if v >= 1e12 => (1e12, "T"),
@@ -101,6 +103,7 @@ pub fn humanize(field: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Thousands separators, signs, and suffixes on an axis.
     #[test]
     fn number_formats() {
         assert_eq!(format_value(-1234567.5), "-1,234,567.5");
@@ -110,6 +113,7 @@ mod tests {
         assert_eq!(format_tick(4.5, 0.5, 5.0), "4.5");
     }
 
+    /// A word longer than a line stays in one piece.
     #[test]
     fn wrapping_between_words() {
         assert_eq!(wrap("one two three", 7), ["one two", "three"]);
@@ -117,6 +121,7 @@ mod tests {
         assert!(wrap("", 4).is_empty());
     }
 
+    /// Short numbers for tables, and field names as people write them.
     #[test]
     fn compact_numbers_and_labels() {
         assert_eq!(format_compact(67_536_000_000.0), "67.54B");

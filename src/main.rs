@@ -1,3 +1,12 @@
+//! Starts the app: reads the keys, starts the download threads, and runs the
+//! loop that draws the screen and passes on keys, clicks and answers.
+//!
+//! A good order for reading the code: this file, `app.rs` (which tab gets the
+//! input), `tabs/fred.rs` (the simplest full tab), `ui/fred.rs` (how it is
+//! drawn), then `api/mod.rs` (how downloads run on other threads).
+
+// Each `mod` line makes another source file part of the program: `mod app;` is
+// `app.rs`, and `mod api;` is the folder `api` with its `mod.rs`.
 mod api;
 mod app;
 mod lists;
@@ -21,7 +30,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+// anyhow: one error type that any error turns into. `context` adds a message,
+// and `Result<T>` is short for `Result<T, anyhow::Error>`.
 use anyhow::{Context, Result};
+// ratatui: draws the text interface. crossterm, which comes with it, reads keys
+// and the mouse and controls the terminal.
 use ratatui::{
     DefaultTerminal,
     crossterm::{
@@ -36,16 +49,21 @@ use store::session;
 use symbols::Senders;
 
 /// Answers from the download threads.
+/// A `Receiver` is the end of a channel that values come out of.
 struct Responses {
     fred: Receiver<fred::Response>,
     stocks: Vec<Receiver<api::Response>>,
 }
 
+/// Reads a key from the environment. `None` if it is not set or blank. The `?`
+/// after `ok()` returns `None` at once when there is no value.
 fn key(name: &str) -> Option<String> {
     let value = std::env::var(name).ok()?.trim().to_string();
     (!value.is_empty()).then_some(value)
 }
 
+/// Sets everything up, runs the app, and puts the terminal back as it was. When
+/// `main` returns an `Err`, Rust prints it and exits with an error code.
 fn main() -> Result<()> {
     dotenvy::dotenv().ok(); // the keys may also come from the environment
     let fred_key = key("FRED_KEY").context(
@@ -105,6 +123,11 @@ fn main() -> Result<()> {
     result
 }
 
+/// The main loop, until the user quits. Draws only when something changed, and
+/// saves the session whenever it differs from what was last saved.
+///
+/// `&mut App` lends the app to this function: it may change it, but `main`
+/// still owns it.
 fn run(
     terminal: &mut DefaultTerminal,
     app: &mut App,

@@ -1,3 +1,7 @@
+//! Draws the Fundamentals tab: a report, a comparison, or the explained terms.
+
+// ratatui: areas, styled text and lists. The tables here are lists too, as each
+// row is one line of text.
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -27,6 +31,8 @@ use crate::{
 /// Width of a period's column, including the blank before it.
 const CELL_WIDTH: usize = 12;
 
+/// The keys to show at the bottom, for the panel with the focus. The limit is
+/// 80 characters, the width of a small terminal.
 pub fn hints(tab: &Fundamentals) -> &'static str {
     match tab.focus {
         Focus::Search => {
@@ -47,6 +53,7 @@ pub fn hints(tab: &Fundamentals) -> &'static str {
 }
 
 /// Returns the values under the mouse, if it is over a comparison's overlay.
+/// The left side is always the same. The right side shows one of three things.
 pub fn draw(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -76,6 +83,8 @@ pub fn draw(
     readout
 }
 
+/// Lists the symbols, with the reports of those that are expanded and how fresh
+/// each report is.
 fn draw_symbols(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -152,6 +161,8 @@ fn draw_symbols(
     draw_list(frame, area, block, items, &mut tab.list_state, focused);
 }
 
+/// Shows the open report: its table, and a chart of the selected field if there
+/// is room for one.
 fn draw_report(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -409,6 +420,8 @@ fn cell(text: &str) -> String {
     format!("{text:>CELL_WIDTH$}")
 }
 
+/// Draws one field of a report over time, with its latest value above it, or
+/// the one under the mouse.
 fn draw_field_chart(
     frame: &mut Frame,
     shared: &Shared,

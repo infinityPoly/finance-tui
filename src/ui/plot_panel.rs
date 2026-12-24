@@ -1,5 +1,7 @@
 //! The plot area shared by the FRED and Stocks tabs.
 
+// ratatui: areas, colours and styled text. `Color::Rgb` needs a terminal with
+// full colour, while the named ones follow the terminal's theme.
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
@@ -19,6 +21,7 @@ use crate::{
     series::{Applied, Point, Range, date_to_x, nearest, scale, x_to_date},
 };
 
+/// The colours of the series. After the last, they start again.
 const PALETTE: [Color; 12] = [
     Color::LightCyan,
     Color::LightYellow,
@@ -33,13 +36,16 @@ const PALETTE: [Color; 12] = [
     Color::Rgb(190, 135, 90),
     Color::Rgb(130, 150, 170),
 ];
+/// Separate charts are never lower than this many rows. Those left over scroll.
 const MIN_CHART_HEIGHT: u16 = 7;
 
+/// The colour of a series, the same in the chart and in the list.
 pub fn color(p: &Plotted) -> Color {
     PALETTE[p.color % PALETTE.len()]
 }
 
 /// Returns the values under the mouse, if it is over the overlay plot.
+/// `empty_hint` is shown while nothing is plotted.
 pub fn draw_plot_panel(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -146,6 +152,7 @@ pub fn draw_plot_panel(
     readout
 }
 
+/// Says in the title what the values on the axis mean.
 fn describe_scaling(applied: Applied, visible: &[(&Plotted, &[Point])]) -> String {
     match applied {
         Applied::Raw => {
@@ -166,6 +173,7 @@ fn describe_scaling(applied: Applied, visible: &[(&Plotted, &[Point])]) -> Strin
     }
 }
 
+/// The date under the mouse, and the value of each series nearest to it.
 fn overlay_readout(x: f64, visible: &[(&Plotted, &[Point])]) -> Line<'static> {
     let date = x_to_date(x).map_or(String::new(), |d| d.to_string());
     let mut spans = vec![Span::from(date).bold()];
@@ -178,6 +186,9 @@ fn overlay_readout(x: f64, visible: &[(&Plotted, &[Point])]) -> Line<'static> {
     Line::from(spans)
 }
 
+/// Draws one series in a chart of its own, with its latest value above it, or
+/// the one under the mouse. All charts show the crosshair, as they share
+/// `hover_area`.
 fn draw_separate(
     frame: &mut Frame,
     area: Rect,
@@ -223,6 +234,7 @@ fn draw_separate(
     frame.render_widget(Line::from(spans), title);
 }
 
+/// Draws the buttons below a plot, and notes where they are for the mouse.
 fn draw_buttons(frame: &mut Frame, shared: &mut Shared, plot: &Plot, area: Rect) {
     let mut buttons: Vec<(String, bool, Action, bool)> = Range::ALL
         .iter()

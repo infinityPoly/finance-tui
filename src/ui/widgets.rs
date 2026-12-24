@@ -1,5 +1,8 @@
 //! Small pieces shared by all tabs.
 
+// ratatui: `Block` is a border with a title, `List` draws `ListItem`s,
+// `ListState` has the selection and scroll position, and `Stylize` adds
+// `.cyan()` and the like.
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Flex, Layout, Margin, Position, Rect},
@@ -16,6 +19,9 @@ use crate::{app::Shared, nav::Focus, symbols::Symbols};
 /// Terminal rows per search result.
 pub const RESULT_HEIGHT: u16 = 2;
 
+/// A border with a title, coloured if the panel has the focus. `impl
+/// Into<Line>` takes anything that can become a line, such as a `&str` or a
+/// `String`.
 pub fn panel(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
     let border = if focused {
         Color::Cyan
@@ -27,6 +33,7 @@ pub fn panel(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
         .border_style(Style::new().fg(border))
 }
 
+/// How the selected row looks. It is only marked in the panel with the focus.
 pub fn selection_style(focused: bool) -> Style {
     if focused {
         Style::new()
@@ -72,6 +79,7 @@ pub fn draw_list(
 
 /// Steps to hold still before scrolling, so the start can be read.
 const MARQUEE_PAUSE: usize = 8;
+/// What comes between the end of a scrolling text and its next start.
 const MARQUEE_GAP: &str = "   •   ";
 
 /// Text that is too wide scrolls round like a signboard.
@@ -88,6 +96,7 @@ pub fn marquee(text: &str, width: usize, step: usize, active: &mut bool) -> Stri
     looped.iter().cycle().skip(offset).take(width).collect()
 }
 
+/// Draws a tab's search box, and notes where it is for the mouse.
 pub fn draw_search(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -121,6 +130,8 @@ pub struct ResultRow<'a> {
     pub title: &'a str,
 }
 
+/// Draws the search results. Both FRED series and stocks come in as
+/// `ResultRow`s.
 pub fn draw_results<'a>(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -205,6 +216,8 @@ pub fn draw_message(frame: &mut Frame, area: Rect, text: &str) {
 mod tests {
     use super::*;
 
+    /// Text that fits stays still. Longer text waits, scrolls, and starts
+    /// again.
     #[test]
     fn marquee_scrolls_only_long_text() {
         let mut active = false;

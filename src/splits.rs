@@ -10,6 +10,7 @@ use crate::{
     series::Point,
 };
 
+/// A day on which a company changed its number of shares, such as 4 for 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Split {
     /// The first day at the new share count.
@@ -37,6 +38,8 @@ impl Split {
     }
 }
 
+/// Reads the splits from a report's table. Rows that cannot be read are left
+/// out: `filter_map` keeps only the `Some` results.
 pub fn from_table(table: &Table) -> Vec<Split> {
     let rows = table.rows.iter();
     rows.filter_map(|row| {
@@ -64,6 +67,8 @@ pub fn share_factor(splits: &[Split], date: NaiveDate) -> f64 {
     real.filter(|s| s.date > date).map(|s| s.factor).product()
 }
 
+/// Prices as if all splits had happened already, so that a split does not look
+/// like a crash.
 pub fn adjust_prices(points: &[Point], splits: &[Split]) -> Vec<Point> {
     let adjust = |p: &Point| Point {
         date: p.date,
@@ -99,6 +104,7 @@ pub fn adjust_table(kind: ReportKind, table: &Table, splits: &[Split]) -> Table 
     table
 }
 
+/// Whether a column of a report counts shares, or is an amount per share.
 fn needs_adjusting(kind: ReportKind, column: &str) -> bool {
     match kind {
         ReportKind::Eps | ReportKind::Shares => !CONSTANT_FIELDS.contains(&column),
@@ -117,10 +123,12 @@ pub fn decimals(value: f64) -> String {
 mod tests {
     use super::*;
 
+    /// A date from text such as "2024-06-15".
     fn d(s: &str) -> NaiveDate {
         s.parse().unwrap()
     }
 
+    /// Apple's last two splits, used in several tests.
     fn apple() -> Vec<Split> {
         vec![
             Split {
@@ -134,6 +142,7 @@ mod tests {
         ]
     }
 
+    /// Makes a table from plain text values.
     fn table(columns: &[&str], rows: &[&[&str]]) -> Table {
         let owned = |row: &[&str]| row.iter().map(|s| s.to_string()).collect();
         Table {
@@ -142,10 +151,12 @@ mod tests {
         }
     }
 
+    /// All values of one column, from top to bottom.
     fn column(table: &Table, c: usize) -> Vec<&str> {
         table.rows.iter().map(|row| row[c].as_str()).collect()
     }
 
+    /// Old dividends are divided by every split after them, and only by those.
     #[test]
     fn dividends() {
         let raw = table(
@@ -161,6 +172,7 @@ mod tests {
         assert_eq!(column(&adjusted, 1), ["0.205", "0.205", "0.1175", "0.1175"]);
     }
 
+    /// For figures from the SEC, the filing date counts, not the period's end.
     #[test]
     fn filed_figures_include_the_splits_up_to_their_filing() {
         // Apple's 2019 and 2020 figures, first as filed before the 2020 split,
@@ -187,6 +199,7 @@ mod tests {
         assert_eq!(column(&adjusted, 1), ["2021-07-28", "2020-07-31"]);
     }
 
+    /// A spin-off lowers the price, but nobody gets more shares.
     #[test]
     fn spin_offs_change_prices_but_not_shares() {
         let ibm = [Split {
@@ -204,6 +217,7 @@ mod tests {
         assert!((change + 0.0057).abs() < 0.0001, "{change}"); // not -4.9%
     }
 
+    /// Simple fractions are splits. Odd factors, such as 1.046, are spin-offs.
     #[test]
     fn telling_splits_from_spin_offs() {
         let real = |factor| {

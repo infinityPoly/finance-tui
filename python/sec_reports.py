@@ -152,6 +152,7 @@ class Facts:
     """A company's facts by SEC name, for reported totals only."""
 
     def __init__(self, facts):
+        """Keeps the usable facts, grouped by name."""
         from edgar.standardization import SynonymGroups
 
         self.groups = SynonymGroups()
@@ -173,6 +174,7 @@ class Facts:
 
 
 def days(fact):
+    """How many days a fact covers. 0 for balances, which are of a single day."""
     return (fact.period_end - fact.period_start).days if fact.period_start else 0
 
 
@@ -185,6 +187,7 @@ def latest(facts):
 
 
 def annual(facts):
+    """Facts that cover a year, by period end."""
     return latest(f for f in facts if 330 <= days(f) <= 380)
 
 
@@ -216,10 +219,13 @@ def quarterly(facts):
 
 
 def additive(fact):
+    """Whether quarters add up to the year: amounts of money do, but per-share
+    figures and share counts do not."""
     return fact.unit.isalpha() and fact.unit != "shares"
 
 
 def balances(facts):
+    """Facts about a single day, by date."""
     return latest(f for f in facts if days(f) == 0)
 
 
@@ -236,6 +242,7 @@ def collect(facts, fields, pick, unit):
 
 
 def numbers(collected):
+    """Turns the facts from `collect` into plain numbers."""
     return {field: {end: f.numeric_value for end, f in v.items()} for field, v in collected.items()}
 
 
@@ -246,11 +253,13 @@ def combine(function, *fields):
 
 
 def fill(field, other):
+    """Adds values from another field for the periods that have none."""
     for end, value in other.items():
         field.setdefault(end, value)
 
 
 def complete_income(facts, income, pick, unit):
+    """Works out gross profit where it is missing, and EBIT for all periods."""
     revenue, cost = income["totalRevenue"], income["costOfRevenue"]
     fill(income["grossProfit"], combine(lambda a, b: a - b, revenue, cost))
     income["ebit"] = combine(lambda a, b: a + b, income["incomeBeforeTax"], income["interestExpense"])
@@ -260,13 +269,16 @@ def complete_income(facts, income, pick, unit):
 
 
 def complete_cash_flow(facts, cash_flow, pick, unit):
+    """Adds up depreciation and amortization if they were reported apart."""
     parts = {"d": ["Depreciation"], "a": ["AmortizationOfIntangibleAssets"]}
     parts = numbers(collect(facts, parts, pick, unit))
     fill(cash_flow["depreciationAndAmortization"], combine(lambda d, a: d + a, parts["d"], parts["a"]))
 
 
 def complete_balance(facts, balance, unit):
+    """Works out liabilities where they are missing, and adds the fields for debt."""
     def get(*names):
+        """Balances by date. The first name that has a value for a date wins."""
         return numbers(collect(facts, {"x": list(names)}, balances, unit))["x"]
 
     # Includes other owners' share, unlike totalShareholderEquity.
@@ -361,6 +373,8 @@ def table(fields, ends, extra):
 
 
 def reports(symbol):
+    """Downloads a company's facts and returns all its tables: for each report, an
+    annual and a quarterly one."""
     from edgar import Company
 
     company = Company(symbol)
@@ -404,6 +418,8 @@ def reports(symbol):
                 fill(shares[field], {e: (f.numeric_value, f.filing_date) for e, f in years.items()})
 
         def add(name, fields, extra_names, extra):
+            """Adds a table to a report. `extra` gives the values of the columns
+            that come between the date and the fields."""
             columns, rows = table(fields, ends, extra)
             columns = ["fiscalDateEnding", *extra_names, *columns]
             result[name].append({"columns": columns, "rows": rows})
@@ -431,6 +447,7 @@ def reports(symbol):
 
 
 def main():
+    """Prints the reports, or the error, as JSON for the app to read."""
     try:
         answer = {"reports": reports(sys.argv[1])}
     except Exception as error:  # the app shows it, whatever it is

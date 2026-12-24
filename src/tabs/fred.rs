@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
+// ratatui: keys, a position on the screen, and the selection of a list.
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     layout::Position,
@@ -18,8 +19,10 @@ use crate::{
     ui::widgets::RESULT_HEIGHT,
 };
 
+/// The panels in the order that Tab goes through them.
 const ORDER: [Focus; 3] = [Focus::Search, Focus::Results, Focus::List];
 
+/// The state of the tab.
 pub struct Fred {
     pub focus: Focus,
     pub search: SearchBox,
@@ -33,6 +36,7 @@ pub struct Fred {
 }
 
 impl Fred {
+    /// An empty tab. `requests` leads to the thread that downloads from FRED.
     pub fn new(requests: Sender<Request>) -> Self {
         Self {
             focus: Focus::Search,
@@ -46,6 +50,7 @@ impl Fred {
         }
     }
 
+    /// Plots what the last session had, downloading the data again.
     pub fn restore(&mut self, session: &Session, shared: &mut Shared) {
         self.plot
             .show_as(session.range, session.scaling, session.view);
@@ -54,6 +59,7 @@ impl Fred {
         }
     }
 
+    /// The plotted series, for the session file or for a list.
     pub fn saved_series(&self) -> Vec<SavedSeries> {
         let series = self.plot.series.iter();
         series
@@ -107,6 +113,7 @@ impl Fred {
         }
     }
 
+    /// Removes all series from the plot.
     pub fn clear(&mut self) {
         self.plot.series.clear();
         self.list_state = ListState::default();
@@ -128,12 +135,16 @@ impl Fred {
         }
     }
 
+    /// Gives a request to the download thread. That only fails if the thread is
+    /// gone.
     fn send(&self, request: Request, shared: &mut Shared) {
         if self.requests.send(request).is_err() {
             shared.status = "The download thread has stopped; please restart".into();
         }
     }
 
+    /// Plots a series and asks for its data, which arrives later in
+    /// `on_response`.
     pub fn add(&mut self, meta: SeriesMeta, visible: bool, shared: &mut Shared) {
         self.send(
             Request::Load {
@@ -147,6 +158,8 @@ impl Fred {
         }
     }
 
+    /// Takes in an answer from FRED. Each arm of the `match` is one case, and
+    /// the `if` after a pattern narrows it further.
     pub fn on_response(&mut self, response: Response, shared: &mut Shared) {
         match response {
             Response::Search { id, .. } if id != self.search_id => {}
@@ -186,6 +199,8 @@ impl Fred {
         }
     }
 
+    /// Handles a key: first the search box, then the plot's own keys, then the
+    /// panels.
     pub fn on_key(&mut self, key: KeyEvent, shared: &mut Shared) {
         if self.focus == Focus::Search {
             match self.search.on_key(key) {
@@ -216,6 +231,7 @@ impl Fred {
         }
     }
 
+    /// Finds out what was clicked, from where things were last drawn.
     pub fn on_click(&mut self, pos: Position, shared: &mut Shared) {
         let hits = &shared.hits;
         if let Some(action) = hits.button_at(pos) {
@@ -243,6 +259,8 @@ impl Fred {
         }
     }
 
+    /// Scrolls whatever is under the mouse. `delta` is -1 for up and 1 for
+    /// down.
     pub fn on_wheel(&mut self, pos: Position, delta: isize, shared: &mut Shared) {
         if shared.hits.results.contains(pos) {
             self.move_selection(Focus::Results, delta);
@@ -253,6 +271,7 @@ impl Fred {
         }
     }
 
+    /// Moves the selection in the results or in the plotted series.
     fn move_selection(&mut self, list: Focus, delta: isize) {
         match list {
             Focus::Results => move_selection(&mut self.results_state, self.results.len(), delta),
@@ -260,6 +279,8 @@ impl Fred {
         }
     }
 
+    /// Sends the search. Its number tells its answer from those of earlier
+    /// searches.
     fn start_search(&mut self, shared: &mut Shared) {
         let text = self.search.query.trim().to_string();
         if text.is_empty() {
@@ -277,6 +298,8 @@ impl Fred {
         );
     }
 
+    /// What Enter and a click do: plot a result, show or hide a series, or try
+    /// a failed one again.
     fn activate(&mut self, shared: &mut Shared) {
         if self.focus == Focus::Results {
             let Some(meta) = self
@@ -313,6 +336,7 @@ impl Fred {
         }
     }
 
+    /// Takes the selected series out of the plot.
     fn remove_selected(&mut self, shared: &mut Shared) {
         let Some(index) = self
             .list_state

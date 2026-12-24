@@ -3,6 +3,7 @@
 
 use std::{collections::VecDeque, sync::mpsc::Sender};
 
+// ratatui: keys, and `ListState` for the selection in the results.
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     widgets::ListState,
@@ -17,12 +18,15 @@ use crate::{
     ui::widgets::RESULT_HEIGHT,
 };
 
+/// A symbol in the list that Stocks and Fundamentals share.
 pub struct Entry {
     pub symbol: Symbol,
     /// Saved entries are remembered between runs.
     pub saved: bool,
 }
 
+/// The search, the listed symbols and their reports, in one place for both
+/// tabs.
 pub struct Symbols {
     pub search: SearchBox,
     pub results: Vec<Symbol>,
@@ -53,6 +57,7 @@ pub struct Senders {
 }
 
 impl Symbols {
+    /// Makes an empty list of symbols, and a queue of requests for each source.
     pub fn new(mut senders: Senders, store: ReportStore) -> Self {
         Self {
             search: SearchBox::default(),
@@ -76,6 +81,7 @@ impl Symbols {
         }
     }
 
+    /// Lists the symbols of the last session.
     pub fn restore(&mut self, symbols: Vec<Symbol>) {
         self.entries = symbols
             .into_iter()
@@ -115,6 +121,8 @@ impl Symbols {
         }
     }
 
+    /// The symbols to remember for the next run. `clone` copies them, as the
+    /// list keeps its own.
     pub fn saved(&self) -> Vec<Symbol> {
         self.entries
             .iter()
@@ -123,11 +131,13 @@ impl Symbols {
             .collect()
     }
 
+    /// Whether a source has been set up with a key or an email address.
     pub fn has(&self, source: Source) -> bool {
         let queue = self.queues.iter().find(|q| q.source == source);
         queue.is_some_and(|q| q.requests.is_some())
     }
 
+    /// The queue of a source, to change.
     fn queue(&mut self, source: Source) -> &mut Queue {
         let queue = self.queues.iter_mut().find(|q| q.source == source);
         queue.expect("every source has a queue")
@@ -144,6 +154,7 @@ impl Symbols {
         true
     }
 
+    /// Sends the oldest waiting request, unless one is still out.
     fn send_next(&mut self, source: Source, shared: &mut Shared) {
         let queue = self.queue(source);
         if queue.in_flight {
@@ -179,6 +190,7 @@ impl Symbols {
         self.download(needed, shared);
     }
 
+    /// Asks the sources for what is needed, and says so in the status line.
     fn download(&mut self, needed: Vec<Download>, shared: &mut Shared) {
         let mut names: Vec<&str> = Vec::new();
         let mut missing = None;
@@ -200,6 +212,8 @@ impl Symbols {
         }
     }
 
+    /// Takes in the answer to a download, and reports it in the status line.
+    /// May then ask for the exchange rate that goes with a company's reports.
     pub fn on_reports(
         &mut self,
         download: Download,
@@ -261,6 +275,7 @@ impl Symbols {
         result
     }
 
+    /// Shows the results of a search, or why it failed.
     pub fn on_search(
         &mut self,
         id: u64,
@@ -316,6 +331,7 @@ impl Symbols {
         }))
     }
 
+    /// Saves a symbol for the next run, or stops doing so.
     pub fn toggle_saved(&mut self, index: usize, shared: &mut Shared) {
         if let Some(entry) = self.entries.get_mut(index) {
             entry.saved = !entry.saved;
@@ -328,6 +344,8 @@ impl Symbols {
         }
     }
 
+    /// Takes a symbol off the list, together with its reports in memory.
+    /// Returns it, so that the tabs can clean up too.
     pub fn remove(&mut self, index: usize, shared: &mut Shared) -> Option<Symbol> {
         if index >= self.entries.len() {
             return None;

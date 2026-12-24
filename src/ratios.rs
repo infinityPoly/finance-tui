@@ -4,6 +4,7 @@
 //! quarters for amounts earned over time, such as revenue, and the quarter's
 //! end for balances. Percentages have names ending in `_pct`.
 
+// chrono: `NaiveDate` is a day. Subtracting two gives the time between them.
 use chrono::NaiveDate;
 
 use crate::{
@@ -12,6 +13,8 @@ use crate::{
     splits::{Split, adjust_table, decimals, share_factor},
 };
 
+/// All that the ratios are worked out from. It borrows the reports (`'a` says
+/// that they must outlive it), so nothing large is copied.
 pub struct Inputs<'a> {
     pub income: &'a Report,
     pub balance: &'a Report,
@@ -40,6 +43,7 @@ impl Inputs<'_> {
         with_figures.peek().is_some() && !with_figures.any(|table| known(table))
     }
 
+    /// Whether the reports are in US dollars, as the prices are.
     fn is_in_dollars(&self) -> bool {
         let currency = self.income.table(Period::Annual).currency();
         currency.is_none_or(|currency| currency == "USD")
@@ -55,6 +59,8 @@ fn listed_share(table: &Table, row: &[String], domestic: bool) -> Option<f64> {
     }
 }
 
+/// The columns of the ratios table, in the order in which `Company::ratios`
+/// works them out.
 pub const COLUMNS: [&str; 22] = [
     "fiscalDateEnding",
     "gross_margin_pct",
@@ -80,6 +86,8 @@ pub const COLUMNS: [&str; 22] = [
     "price_to_free_cash_flow",
 ];
 
+/// Works out the annual and the quarterly table of ratios, with a row for each
+/// period of the income statement.
 pub fn compute(inputs: &Inputs) -> Report {
     let splits = inputs.splits.as_deref();
     let points = |report: Option<&Report>| {
@@ -130,6 +138,7 @@ pub fn compute(inputs: &Inputs) -> Report {
     }
 }
 
+/// A company's reports for one kind of period, ready for looking up figures.
 struct Company {
     income: Source,
     balance: Source,
@@ -141,6 +150,8 @@ struct Company {
 }
 
 impl Company {
+    /// One row of the table: the date, then each ratio as text. Text is empty
+    /// where a figure is missing. `price` is in the currency of the reports.
     fn ratios(&self, date: &str, price: Option<f64>) -> Vec<String> {
         let Company {
             income,
@@ -246,6 +257,7 @@ fn ratio(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     Some(a? / b.filter(|b| *b > 0.0)?)
 }
 
+/// The change from `before` to `now` in percent.
 fn growth(now: Option<f64>, before: Option<f64>) -> Option<f64> {
     Some((ratio(now, before)? - 1.0) * 100.0)
 }
@@ -262,6 +274,7 @@ fn price_at(closes: &[Point], splits: &[Split], date: NaiveDate) -> Option<f64> 
     Some(close.value / share_factor(splits, close.date))
 }
 
+/// One report's table, with functions to look up its figures by date and field.
 struct Source {
     table: Table,
     /// Whether amounts over time cover the last four rows, not just one.
@@ -269,11 +282,14 @@ struct Source {
 }
 
 impl Source {
+    /// The figure in a row, or `None` if the field or the figure is missing.
+    /// Each `?` leaves the function early with `None`.
     fn value(&self, row: usize, field: &str) -> Option<f64> {
         let column = self.table.columns.iter().position(|c| c == field)?;
         number(&self.table.rows.get(row)?[column])
     }
 
+    /// The index of the row for a date.
     fn row(&self, date: &str) -> Option<usize> {
         self.table.rows.iter().position(|row| row[0] == date)
     }
@@ -288,6 +304,7 @@ impl Source {
         self.flow_from(self.row(date)?, field)
     }
 
+    /// The same amount a year earlier, for growth.
     fn flow_year_before(&self, date: &str, field: &str) -> Option<f64> {
         let row = self.row(date)?;
         let before = row + if self.trailing { 4 } else { 1 };
@@ -298,6 +315,8 @@ impl Source {
             .then(|| self.flow_from(before, field))?
     }
 
+    /// The amount in a row, or for quarters the sum of four rows. `None` if one
+    /// of the four is missing.
     fn flow_from(&self, row: usize, field: &str) -> Option<f64> {
         if !self.trailing {
             return self.value(row, field);
@@ -306,6 +325,8 @@ impl Source {
         (row..row + 4).map(|row| self.value(row, field)).sum()
     }
 
+    /// The days between the dates of two rows, which shows whether periods are
+    /// missing.
     fn days_between(&self, older: usize, newer: usize) -> Option<i64> {
         let date = |row: usize| self.table.rows.get(row)?[0].parse::<NaiveDate>().ok();
         Some((date(newer)? - date(older)?).num_days())
@@ -316,6 +337,7 @@ impl Source {
 mod tests {
     use super::*;
 
+    /// Makes a table from lines of values with commas between them.
     fn table(columns: &str, rows: &[&str]) -> Table {
         let split = |line: &str| line.split(',').map(String::from).collect::<Vec<_>>();
         Table {
@@ -324,11 +346,14 @@ mod tests {
         }
     }
 
+    /// One ratio as text, by its row and column name.
     fn get(report: &Report, period: Period, row: usize, column: &str) -> String {
         let table = report.table(period);
         table.rows[row][table.columns.iter().position(|c| c == column).unwrap()].clone()
     }
 
+    /// Checks each ratio against numbers worked out by hand, for a year and for
+    /// the four quarters that make up the same year.
     #[test]
     fn annual_and_trailing_ratios() {
         let quarters = [
@@ -339,6 +364,7 @@ mod tests {
             "2024-12-31",
         ];
         let lines = |values: &str| quarters.map(|q| format!("{q},{values}"));
+        /// Borrows each line as `&str`, which is what `table` takes.
         fn refs(lines: &[String]) -> Vec<&str> {
             lines.iter().map(String::as_str).collect()
         }
@@ -466,6 +492,8 @@ mod tests {
         assert_eq!(get(&report, Period::Annual, 0, "net_margin_pct"), "20");
     }
 
+    /// Dollar prices must be converted, and divided by the number of shares
+    /// that one US-listed share stands for.
     #[test]
     fn foreign_companies_are_valued_in_their_own_currency() {
         // A listed share stands for three ordinary ones, and a dollar costs 80.
@@ -517,6 +545,8 @@ mod tests {
         assert!(!inputs.lacks_listed_share());
     }
 
+    /// ROIC uses the next best figure if one is missing, but never guesses a
+    /// debt.
     #[test]
     fn return_on_invested_capital_copes_with_missing_figures() {
         let company = |income: &str, balance: &str| {

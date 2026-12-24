@@ -10,6 +10,9 @@ mod stocks;
 mod terms;
 pub mod widgets;
 
+// ratatui: a `Frame` is the screen being drawn. A `Layout` divides an area by
+// `Constraint`s, widgets such as `Paragraph` go into the parts, and a `Line` is
+// made of `Span`s, which are pieces of text with a style.
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -23,9 +26,13 @@ use crate::{
     tabs::lists::Current,
 };
 
+/// The narrowest terminal in which everything still fits.
 const MIN_WIDTH: u16 = 60;
+/// The lowest one.
 const MIN_HEIGHT: u16 = 17;
 
+/// Draws the whole screen: the tab bar, the open tab, the status line and the
+/// key hints. ratatui then sends only what changed to the terminal.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     app.shared.hits = Hits::default();
     app.shared.marquee.active = false;
@@ -76,6 +83,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 }
 
+/// Draws the tab bar, and notes where each tab is for the mouse.
 fn draw_tabs(frame: &mut Frame, app: &mut App, current: &Current, area: Rect) {
     let mut x = area.x;
     for (i, tab) in Tab::ALL.into_iter().enumerate() {

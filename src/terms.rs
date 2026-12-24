@@ -204,6 +204,8 @@ mod tests {
     use super::*;
     use crate::ratios::COLUMNS;
 
+    /// Every ratio, and every field that the Python script gives, has an
+    /// explanation.
     #[test]
     fn every_term_is_explained() {
         // The first column of the ratios is the date.

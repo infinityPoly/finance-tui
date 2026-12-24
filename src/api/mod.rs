@@ -11,11 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+// anyhow: `Result<T>` with an error type that any error turns into.
 use anyhow::Result;
 
 use crate::report::{Report, ReportKind};
+// serde: lets a `Symbol` be saved in the session file, which is JSON.
 use serde::{Deserialize, Serialize};
 
+/// The largest answer to accept (20 MB), so that a faulty one cannot fill the
+/// memory.
 const MAX_BODY_BYTES: u64 = 20 * 1024 * 1024;
 
 /// Where the data on stocks comes from.
@@ -29,8 +33,10 @@ pub enum Source {
 }
 
 impl Source {
+    /// All sources, to go through them in a loop.
     pub const ALL: [Source; 3] = [Source::Sec, Source::Tiingo, Source::Fred];
 
+    /// The name for messages.
     pub fn name(self) -> &'static str {
         match self {
             Source::Sec => "the SEC",
@@ -58,6 +64,7 @@ impl Source {
         }
     }
 
+    /// What it has on a symbol, for messages such as "Loaded IBM prices".
     pub fn contents(self) -> &'static str {
         match self {
             Source::Sec => "reports",
@@ -78,6 +85,7 @@ impl Source {
     }
 }
 
+/// A stock or fund, as found by a search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
     pub id: String,
@@ -89,13 +97,16 @@ pub struct Symbol {
 }
 
 impl Symbol {
+    /// Whether it is a company's stock, which has reports. Funds have none.
     pub fn is_equity(&self) -> bool {
         self.kind.eq_ignore_ascii_case("equity")
     }
 }
 
+/// What one download brings: several reports, each with its kind.
 pub type NewReports = Vec<(ReportKind, Report)>;
 
+/// What the app asks a download thread to do.
 #[derive(Debug, PartialEq)]
 pub enum Request {
     /// For Tiingo only. `id` lets the UI ignore answers to searches it
@@ -105,6 +116,8 @@ pub enum Request {
     Reports { symbol: String },
 }
 
+/// What a download thread answers. `Result` is either `Ok` with the data or
+/// `Err` with the reason why there is none.
 pub enum Response {
     Search {
         id: u64,
@@ -117,6 +130,7 @@ pub enum Response {
     },
 }
 
+/// Why a download failed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Failure {
     /// Ready to display, so without any API key.
@@ -143,6 +157,7 @@ impl Request {
 }
 
 impl Response {
+    /// Who answered. Only Tiingo has a symbol search.
     pub fn source(&self) -> Source {
         match self {
             Response::Search { .. } => Source::Tiingo,
@@ -150,6 +165,7 @@ impl Response {
         }
     }
 
+    /// What went wrong, if anything did.
     pub fn failure(&self) -> Option<&Failure> {
         match self {
             Response::Search { result, .. } => result.as_ref().err(),
@@ -159,6 +175,8 @@ impl Response {
 }
 
 /// For sources without a search.
+/// `fetch` is a closure: a function given as a value, which each source makes
+/// with its own key in it.
 fn handle_reports(
     source: Source,
     request: Request,
@@ -179,6 +197,12 @@ fn handle_reports(
 }
 
 /// Runs `handle` for each request, starting them at least `gap` apart.
+/// Returns the two channel ends that the app keeps: one to send requests, one
+/// to receive answers. The thread ends when the app drops the first.
+///
+/// `Q` and `R` stand for any types of request and answer. `Send` means that a
+/// type may move to another thread, and `'static` that it borrows nothing that
+/// could be gone by then.
 pub fn spawn_worker<Q: Send + 'static, R: Send + 'static>(
     gap: Duration,
     handle: impl Fn(Q) -> R + Send + 'static,
@@ -200,6 +224,10 @@ pub fn spawn_worker<Q: Send + 'static, R: Send + 'static>(
     (request_tx, response_rx)
 }
 
+/// Gets web pages from one provider, adding its API key to every request.
+///
+/// ureq is a simple HTTP client. It waits for each answer, which is fine here
+/// because it runs on a download thread.
 struct Http {
     agent: ureq::Agent,
     /// Name of the URL parameter that carries the key.
@@ -208,6 +236,9 @@ struct Http {
 }
 
 impl Http {
+    /// Prepares a client that gives up after 20 seconds. Error codes such as
+    /// 404 do not become Rust errors, as the providers explain them in the
+    /// body.
     fn new(key_param: &'static str, api_key: String) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
@@ -221,6 +252,7 @@ impl Http {
     }
 
     /// Returns the HTTP status and body.
+    /// The `mut` in `let mut request` is needed because each step replaces it.
     fn get(&self, url: &str, params: &[(&str, &str)]) -> Result<(u16, String)> {
         let mut request = self.agent.get(url);
         for (name, value) in params {
@@ -262,6 +294,8 @@ fn redact(message: &str, api_key: &str) -> String {
 mod tests {
     use super::*;
 
+    /// An error may hold the whole URL, so neither it nor the key may get
+    /// through.
     #[test]
     fn errors_never_show_the_key() {
         let text = redact(
@@ -271,6 +305,8 @@ mod tests {
         assert_eq!(text, "GET <url> failed: key <key> bad");
     }
 
+    /// Two requests at once are still handled one after the other, with the gap
+    /// between.
     #[test]
     fn requests_are_spaced_out() {
         let gap = Duration::from_millis(60);

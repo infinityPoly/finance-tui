@@ -1,3 +1,6 @@
+//! Draws the Stocks tab.
+
+// ratatui: areas, styled text, and rows of a list.
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -20,6 +23,7 @@ use crate::{
     tabs::stocks::{Stocks, last_close},
 };
 
+/// The keys to show at the bottom, for the panel with the focus.
 pub fn hints(stocks: &Stocks) -> &'static str {
     match stocks.focus {
         Focus::Search => {
@@ -31,6 +35,7 @@ pub fn hints(stocks: &Stocks) -> &'static str {
 }
 
 /// Returns the values under the mouse, if it is over the overlay plot.
+/// The parts are the search box, the results, the symbols and the plot.
 pub fn draw(
     frame: &mut Frame,
     shared: &mut Shared,
@@ -52,6 +57,7 @@ pub fn draw(
     draw_plot_panel(frame, shared, &mut stocks.plot, main, hint)
 }
 
+/// Lists the symbols, with the last price of those that are plotted.
 fn draw_symbols(
     frame: &mut Frame,
     shared: &mut Shared,

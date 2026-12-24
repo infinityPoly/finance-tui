@@ -13,6 +13,8 @@ use std::{
 use anyhow::Result;
 
 /// The app's own folder for state, outside the project.
+/// The dirs package knows where each system keeps such files. On Linux that is
+/// `~/.local/state`.
 pub fn state_dir() -> Option<PathBuf> {
     Some(
         dirs::state_dir()
@@ -40,6 +42,8 @@ pub mod tests {
     pub struct TempDir(pub PathBuf);
 
     impl TempDir {
+        /// Makes a folder with this name and the number of this process, so
+        /// that tests do not get in each other's way.
         pub fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("fred-tui-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
@@ -47,7 +51,10 @@ pub mod tests {
         }
     }
 
+    // Rust calls `drop` when a value goes out of scope, so tests need not clean
+    // up.
     impl Drop for TempDir {
+        /// Deletes the folder with all that is in it.
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }

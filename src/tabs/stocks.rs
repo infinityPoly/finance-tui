@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 
+// chrono: when prices were downloaded, and the day of a price.
 use chrono::{DateTime, Local, NaiveDate};
+// ratatui: keys, a position on the screen, and the selection of a list.
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     layout::Position,
@@ -24,8 +26,11 @@ use crate::{
     ui::widgets::RESULT_HEIGHT,
 };
 
+/// The panels in the order that Tab goes through them.
 const ORDER: [Focus; 3] = [Focus::Search, Focus::Results, Focus::List];
 
+/// The state of the tab. The symbols are not in it, as Fundamentals uses them
+/// too.
 pub struct Stocks {
     pub focus: Focus,
     pub plot: Plot,
@@ -35,7 +40,9 @@ pub struct Stocks {
     shown: HashMap<String, DateTime<Local>>,
 }
 
+// `..Plot::default()` below fills in all fields that are not named.
 impl Default for Stocks {
+    /// Starts in the search box, with nothing plotted.
     fn default() -> Self {
         Self {
             focus: Focus::Search,
@@ -56,6 +63,8 @@ pub struct Close {
     pub change_percent: f64,
 }
 
+/// The latest price of a plotted stock. `None` without at least two days of
+/// prices.
 pub fn last_close(p: &Plotted) -> Option<Close> {
     let last = p.points().last()?;
     // Adjusted, so that a split does not look like a crash.
@@ -67,6 +76,8 @@ pub fn last_close(p: &Plotted) -> Option<Close> {
     })
 }
 
+/// Describes a stock the way FRED describes a series, so that both can be
+/// plotted with the same code.
 fn meta(symbol: &Symbol) -> SeriesMeta {
     SeriesMeta {
         id: symbol.id.clone(),
@@ -77,11 +88,13 @@ fn meta(symbol: &Symbol) -> SeriesMeta {
     }
 }
 
+/// The key for a stock's prices in `Reports`.
 fn prices(id: &str) -> Key {
     (id.to_string(), ReportKind::Prices)
 }
 
 impl Stocks {
+    /// Brings back the plot of the last session. `update` loads the prices.
     pub fn restore(&mut self, session: StocksSession, symbols: &Symbols) {
         self.plot
             .show_as(session.range, session.scaling, session.view);
@@ -98,6 +111,7 @@ impl Stocks {
     }
 
     /// Unsaved symbols are forgotten on quitting, so their plots are too.
+    /// Returns what to remember for the next run.
     pub fn session(&self, symbols: &Symbols) -> StocksSession {
         let is_saved = |id: &str| symbols.entries.iter().any(|e| e.saved && e.symbol.id == id);
         StocksSession {
@@ -157,6 +171,7 @@ impl Stocks {
         }
     }
 
+    /// Identifies the selected row, so its text can scroll.
     pub fn selected_id(&self, symbols: &Symbols) -> Option<String> {
         match self.focus {
             Focus::Results => symbols
@@ -168,6 +183,9 @@ impl Stocks {
         }
     }
 
+    /// The selected symbol. `'a` says that the result borrows from `symbols`
+    /// and not from the tab, so the tab can still be changed while it is in
+    /// use.
     fn selected_symbol<'a>(&self, symbols: &'a Symbols) -> Option<&'a Symbol> {
         symbols
             .entries
@@ -202,6 +220,8 @@ impl Stocks {
         }
     }
 
+    /// Handles a key: first the search box, then the plot's own keys, then the
+    /// panels.
     pub fn on_key(&mut self, key: KeyEvent, symbols: &mut Symbols, shared: &mut Shared) {
         if self.focus == Focus::Search {
             match symbols.on_search_key(key, shared) {
@@ -229,12 +249,14 @@ impl Stocks {
         }
     }
 
+    /// Goes to a symbol that was just added from the results.
     fn select_opened(&mut self, index: usize, shared: &mut Shared) {
         self.focus = Focus::List;
         self.list_state.select(Some(index));
         shared.status = "Enter plots closing prices, w saves the symbol".into();
     }
 
+    /// Handles a key in the list of symbols.
     fn on_list_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let count = symbols.entries.len();
         let page = usize::from(shared.hits.list.height);
@@ -287,6 +309,7 @@ impl Stocks {
     }
 
     /// `update` then loads the prices, if needed.
+    /// Plots a stock, shows or hides it, or tries a failed download again.
     fn toggle_plot(&mut self, symbol: &Symbol, symbols: &mut Symbols, shared: &mut Shared) {
         match self.plot.get_mut(&symbol.id) {
             Some(p) if p.data == Data::Failed => {
@@ -298,6 +321,7 @@ impl Stocks {
         }
     }
 
+    /// Finds out what was clicked, from where things were last drawn.
     pub fn on_click(&mut self, pos: Position, symbols: &mut Symbols, shared: &mut Shared) {
         let hits = &shared.hits;
         if let Some(action) = hits.button_at(pos) {
@@ -329,6 +353,8 @@ impl Stocks {
         }
     }
 
+    /// Scrolls whatever is under the mouse. `delta` is -1 for up and 1 for
+    /// down.
     pub fn on_wheel(
         &mut self,
         pos: Position,

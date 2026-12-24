@@ -2,11 +2,14 @@
 
 use std::{fs, io::ErrorKind, path::PathBuf};
 
+// anyhow: `bail!` returns an error with a message, `context` adds one to an
+// error.
 use anyhow::{Context, Result, bail};
 
 use super::write_atomically;
 use crate::lists::{List, premade};
 
+/// All lists the user can choose from.
 pub struct Library {
     path: Option<PathBuf>,
     premade: Vec<List>,
@@ -17,6 +20,8 @@ pub struct Library {
 }
 
 impl Library {
+    /// Reads the user's lists. No file yet is fine, and means no lists. For any
+    /// other problem the app goes on with only the premade ones.
     pub fn open(path: Option<PathBuf>) -> Self {
         let read = || -> Result<Vec<List>> {
             let Some(path) = &path else {
@@ -50,10 +55,12 @@ impl Library {
         first.chain(others).collect()
     }
 
+    /// The list with this name.
     pub fn find(&self, name: &str) -> Option<&List> {
         self.all().into_iter().find(|l| l.is_called(name))
     }
 
+    /// Whether a list with this name comes with the app.
     pub fn is_premade(&self, name: &str) -> bool {
         self.premade.iter().any(|l| l.is_called(name))
     }
@@ -98,6 +105,8 @@ mod tests {
     use super::*;
     use crate::store::tests::TempDir;
 
+    /// Saves, overwrites and deletes lists, and opens the file again in
+    /// between.
     #[test]
     fn own_lists_are_kept_and_premade_ones_come_back() {
         let dir = TempDir::new("lists");
@@ -122,6 +131,7 @@ mod tests {
         assert!(!library.is_own(&names[0]) && library.is_own("ANOTHER"));
     }
 
+    /// A damaged file may still hold lists that can be rescued by hand.
     #[test]
     fn an_unreadable_file_is_not_overwritten() {
         let dir = TempDir::new("bad_lists");

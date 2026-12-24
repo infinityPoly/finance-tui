@@ -5,6 +5,7 @@ use std::{
     sync::mpsc::{Receiver, channel},
 };
 
+// ratatui: `TestBackend` is a terminal in memory, so tests can read the screen.
 use ratatui::{Terminal, backend::TestBackend};
 
 use super::*;
@@ -20,6 +21,8 @@ use crate::{
     ui::{self, chart::GUTTER},
 };
 
+/// An app without a network. The tests take its requests from the channels, and
+/// answer them in place of the download threads.
 struct Test {
     app: App,
     fred: Receiver<Request>,
@@ -28,6 +31,7 @@ struct Test {
     rates: Receiver<api::Request>,
 }
 
+/// Starts an app, as after a restart if there is a session.
 fn setup(session: Option<Session>, reports_dir: &Path) -> Test {
     let (fred_tx, fred) = channel();
     let (sec_tx, sec) = channel();
@@ -54,6 +58,7 @@ fn setup(session: Option<Session>, reports_dir: &Path) -> Test {
     }
 }
 
+/// A made-up FRED series.
 fn meta(id: &str, units: &str) -> SeriesMeta {
     SeriesMeta {
         id: id.into(),
@@ -64,6 +69,7 @@ fn meta(id: &str, units: &str) -> SeriesMeta {
     }
 }
 
+/// Turns values into points, one a year from 2020 on.
 fn yearly(values: &[f64]) -> Vec<Point> {
     let dates = (2020..).map(|year| NaiveDate::from_ymd_opt(year, 1, 1).unwrap());
     dates
@@ -87,6 +93,7 @@ fn fred_with(series: &[(&str, &str, &[f64])]) -> Test {
     t
 }
 
+/// A made-up stock or fund.
 fn symbol(id: &str, kind: &str) -> Symbol {
     Symbol {
         id: id.into(),
@@ -118,6 +125,8 @@ fn symbols_open(tab: Tab, dir: &Path) -> Test {
     t
 }
 
+/// Makes a report from lines of values with commas between them. Its annual and
+/// quarterly tables are the same.
 fn sheet(columns: &str, rows: &[&str]) -> Report {
     let split = |line: &str| line.split(',').map(String::from).collect::<Vec<_>>();
     let table = Table {
@@ -158,6 +167,7 @@ fn company(symbol: &str, source: Source) -> Result<NewReports, Failure> {
     Ok(kinds.map(|&kind| (kind, report(kind))).collect())
 }
 
+/// A failed download. `limited` tells that a request limit was reached.
 fn failure(message: &str, limited: bool) -> Result<NewReports, Failure> {
     let message = message.into();
     Err(Failure { message, limited })
@@ -198,6 +208,7 @@ fn answer_all(
     }
 }
 
+/// What `answer_all` returns if IBM was asked for at these sources.
 fn ibm(sources: &[Source]) -> Vec<(String, Source)> {
     sources.iter().map(|s| ("IBM".into(), *s)).collect()
 }
@@ -218,16 +229,19 @@ fn age_ibm(dir: &Path, source: Source, days: u64) {
     }
 }
 
+/// Presses one key.
 fn press(app: &mut App, code: KeyCode) {
     app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
 }
 
+/// Presses a key for each character.
 fn type_text(app: &mut App, text: &str) {
     for c in text.chars() {
         press(app, KeyCode::Char(c));
     }
 }
 
+/// Draws the app in a terminal of this size, and returns the screen as text.
 fn render(app: &mut App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
@@ -242,6 +256,7 @@ fn render(app: &mut App, width: u16, height: u16) -> String {
         .collect()
 }
 
+/// Moves, clicks or scrolls the mouse at a position.
 fn mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
     app.on_mouse(MouseEvent {
         kind,
@@ -268,12 +283,15 @@ fn click(app: &mut App, needle: &str) {
     );
 }
 
+/// A series for the tests: ID, units and yearly values.
 const A: (&str, &str, &[f64]) = ("AAA", "Percent", &[4.0, 6.0, 5.0, 8.0, 7.0]);
+/// Another one, with other units and much larger values.
 const B: (&str, &str, &[f64]) = ("BBB", "Dollars", &[1000.0, 1200.0, 1500.0, 1400.0, 2000.0]);
 
 mod fred_tab {
     use super::*;
 
+    /// A `q` in a search must not quit the app.
     #[test]
     fn shortcuts_are_text_while_searching() {
         let mut t = fred_with(&[]);
@@ -288,6 +306,7 @@ mod fred_tab {
         assert!(t.app.quit);
     }
 
+    /// An answer to an earlier search may arrive after a new one was started.
     #[test]
     fn stale_search_results_are_ignored() {
         let mut t = fred_with(&[]);
@@ -311,6 +330,8 @@ mod fred_tab {
         assert_eq!(t.app.fred.plot.series.len(), 1);
     }
 
+    /// Scrolling text starts at its beginning, and causes no drawing if all
+    /// text fits.
     #[test]
     fn marquee_restarts_on_a_new_selection() {
         let mut t = fred_with(&[A, B]);
@@ -327,6 +348,7 @@ mod fred_tab {
         assert!(!t.app.tick(start + MARQUEE_STEP * 20));
     }
 
+    /// Enter on a failed series asks for it again.
     #[test]
     fn failed_load_can_be_retried() {
         let mut t = fred_with(&[A]);
@@ -341,6 +363,8 @@ mod fred_tab {
         assert!(matches!(t.fred.try_recv(), Ok(Request::Load { series_id }) if series_id == "AAA"));
     }
 
+    /// Other series keep their colours, and the selection never points past the
+    /// end.
     #[test]
     fn removing_reuses_the_color_and_keeps_a_valid_selection() {
         let mut t = fred_with(&[A, B]);
@@ -357,6 +381,8 @@ mod fred_tab {
         assert_eq!(t.app.fred.list_state.selected(), None);
     }
 
+    /// The title tells how to read the axis, and the list which series are
+    /// hidden.
     #[test]
     fn overlay_names_the_scaling() {
         let mut t = fred_with(&[A, B]);
@@ -367,6 +393,8 @@ mod fred_tab {
         assert!(text.contains("BBB hidden"));
     }
 
+    /// Each chart has its own title. On a low screen, only some of them are
+    /// shown.
     #[test]
     fn separate_shows_units_and_scrolls() {
         let mut t = fred_with(&[A, B]);
@@ -382,6 +410,7 @@ mod fred_tab {
         assert_eq!(t.app.fred.plot.chart_scroll, 1);
     }
 
+    /// Both views say so if nothing lies in the range.
     #[test]
     fn range_without_data() {
         let mut t = fred_with(&[A]);
@@ -394,6 +423,7 @@ mod fred_tab {
         }
     }
 
+    /// The first and the last column give the first and the last date.
     #[test]
     fn hover_reads_values_at_the_edges() {
         let mut t = fred_with(&[A, B]);
@@ -416,6 +446,7 @@ mod fred_tab {
         assert!(render(&mut t.app, 120, 30).contains("2024-06-01  AAA 7  BBB 2,000"));
     }
 
+    /// Clicks find the right button and row, also in a list that is scrolled.
     #[test]
     fn clicks_hit_what_is_drawn() {
         let mut t = fred_with(&[A, B]);
@@ -432,6 +463,7 @@ mod fred_tab {
     }
 }
 
+/// Drawing outside the screen would crash the app, so this tries odd sizes.
 #[test]
 fn every_tab_draws_at_any_size() {
     let dir = TempDir::new("sizes");
@@ -447,6 +479,7 @@ fn every_tab_draws_at_any_size() {
     assert!(render(&mut t.app, 100, 30).contains("Search for a series"));
 }
 
+/// By function key, by bracket and by mouse.
 #[test]
 fn switching_tabs() {
     let mut t = fred_with(&[]);
@@ -459,6 +492,7 @@ fn switching_tabs() {
     assert_eq!(t.app.tab, Tab::Fred);
 }
 
+/// Without a Tiingo key, the tabs for stocks say how to add one.
 #[test]
 fn without_a_key_the_new_tabs_only_explain() {
     let (fred, _rx) = channel();
@@ -480,6 +514,7 @@ fn without_a_key_the_new_tabs_only_explain() {
 mod lists_tab {
     use super::*;
 
+    /// The IDs of the plotted FRED series.
     fn ids(t: &Test) -> Vec<String> {
         let series = t.app.fred.plot.series.iter();
         series.map(|p| p.meta.id.clone()).collect()
@@ -493,6 +528,7 @@ mod lists_tab {
         t.app.lists.list_state.select(Some(index.expect(name)));
     }
 
+    /// Looking at lists downloads nothing.
     #[test]
     fn it_opens_first_and_shows_what_is_in_a_list() {
         let mut t = setup(None, Path::new("unused"));
@@ -512,6 +548,7 @@ mod lists_tab {
         assert!(t.fred.try_recv().is_err(), "nothing is loaded unasked");
     }
 
+    /// Asks before it replaces series that are in no list.
     #[test]
     fn loading_replaces_only_what_is_saved_in_a_list() {
         let mut t = fred_with(&[A, B]);
@@ -541,6 +578,7 @@ mod lists_tab {
         assert!(render(&mut t.app, 120, 30).contains("List: GDP components (changed)"));
     }
 
+    /// A series that is plotted already is not downloaded again.
     #[test]
     fn loading_keeps_data_that_is_there() {
         let mut t = fred_with(&[("DGS2", "Percent", &[1.0, 2.0])]);
@@ -552,6 +590,7 @@ mod lists_tab {
         assert_eq!(t.fred.try_iter().count(), 14);
     }
 
+    /// Changes a premade list, restarts, and brings the original back.
     #[test]
     fn a_list_is_overwritten_and_restored() {
         let dir = TempDir::new("overwrite");
@@ -586,6 +625,8 @@ mod lists_tab {
         assert!(t.app.shared.status.contains("cannot be deleted"));
     }
 
+    /// The form refuses an empty name, and one that a list for the other tab
+    /// has.
     #[test]
     fn new_lists_need_a_free_name() {
         let dir = TempDir::new("names");
@@ -621,6 +662,7 @@ mod lists_tab {
         assert!(t.app.lists.is_asking());
     }
 
+    /// A list of symbols is loaded, plotted and saved again.
     #[test]
     fn etfs_go_to_the_stocks_tab() {
         let dir = TempDir::new("etfs");
@@ -660,6 +702,7 @@ mod lists_tab {
         );
     }
 
+    /// `D` empties a tab, but leaves the downloaded files.
     #[test]
     fn clearing_asks_only_about_what_is_not_saved() {
         let dir = TempDir::new("clear");
@@ -701,6 +744,7 @@ mod lists_tab {
         assert!(dir.0.join("IBM/prices.csv").exists());
     }
 
+    /// The first click only selects a list.
     #[test]
     fn a_second_click_loads() {
         let mut t = setup(None, Path::new("unused"));
@@ -717,10 +761,12 @@ mod lists_tab {
 mod stocks_tab {
     use super::*;
 
+    /// How far the download of IBM's prices is.
     fn data(t: &Test) -> &Data {
         &t.app.stocks.plot.get("IBM").unwrap().data
     }
 
+    /// Hiding, showing and restarting must not use up requests.
     #[test]
     fn prices_are_fetched_once_and_kept_for_the_day() {
         let dir = TempDir::new("prices");
@@ -746,6 +792,8 @@ mod stocks_tab {
         assert_eq!(answer_all(&mut t, company), ibm(&[Source::Tiingo]));
     }
 
+    /// Prices from days ago are better than none, also when there is no
+    /// connection.
     #[test]
     fn older_prices_are_shown_while_new_ones_load() {
         let dir = TempDir::new("older_prices");
@@ -766,6 +814,7 @@ mod stocks_tab {
         assert_eq!(t.app.shared.status, "Loaded IBM prices from Tiingo");
     }
 
+    /// Enter on a stock without prices tries again.
     #[test]
     fn a_failed_download_is_retried_with_enter() {
         let dir = TempDir::new("retry");
@@ -778,6 +827,7 @@ mod stocks_tab {
         assert!(matches!(data(&t), Data::Ready(_)));
     }
 
+    /// Separate charts show the prices as they were on the day.
     #[test]
     fn prices_are_split_adjusted_in_the_overlay_only() {
         let dir = TempDir::new("adjusted");
@@ -793,6 +843,7 @@ mod stocks_tab {
         assert!(!render(&mut t.app, 140, 30).contains("split-adjusted"));
     }
 
+    /// Symbols without a star are gone after a restart, and so are their plots.
     #[test]
     fn only_saved_symbols_are_remembered() {
         let mut t = symbols_open(Tab::Stocks, Path::new("unused"));
@@ -807,6 +858,7 @@ mod stocks_tab {
         assert_eq!(answer_all(&mut t, offline), ibm(&[Source::Tiingo]));
     }
 
+    /// A symbol removed in Fundamentals is gone from Stocks too.
     #[test]
     fn removing_a_symbol_clears_it_everywhere() {
         let dir = TempDir::new("remove");
@@ -828,6 +880,7 @@ mod stocks_tab {
 mod fundamentals_tab {
     use super::*;
 
+    /// The report that most of these tests open.
     const KIND: ReportKind = ReportKind::IncomeStatement;
 
     /// Opens IBM's income statement from the list.
@@ -836,6 +889,7 @@ mod fundamentals_tab {
         press(&mut t.app, KeyCode::Enter);
     }
 
+    /// Follows one report from the request to the file and the screen.
     #[test]
     fn loads_saves_and_shows_a_report() {
         let dir = TempDir::new("show");
@@ -876,6 +930,7 @@ mod fundamentals_tab {
         assert_eq!(answer_all(&mut t, company), []);
     }
 
+    /// Only `r` asks for reports again on the same day.
     #[test]
     fn files_from_today_are_used_instead_of_a_request() {
         let dir = TempDir::new("today");
@@ -888,6 +943,7 @@ mod fundamentals_tab {
         assert_eq!(answer_all(&mut t, company), ibm(&[Source::Sec]));
     }
 
+    /// Without a connection, the older report stays on the screen.
     #[test]
     fn older_files_are_replaced_or_kept_as_a_fallback() {
         let dir = TempDir::new("older");
@@ -907,6 +963,7 @@ mod fundamentals_tab {
         assert_eq!(t.app.shared.status, "Loaded IBM reports from the SEC");
     }
 
+    /// A set of files with one missing is downloaded again as a whole.
     #[test]
     fn files_of_earlier_versions_are_replaced() {
         let dir = TempDir::new("versions");
@@ -919,6 +976,7 @@ mod fundamentals_tab {
         assert_eq!(answer_all(&mut t, company), ibm(&[Source::Sec]));
     }
 
+    /// Any key but `y` means no.
     #[test]
     fn deleting_the_cache_needs_confirming() {
         let dir = TempDir::new("confirm");
@@ -944,6 +1002,7 @@ mod fundamentals_tab {
         assert_eq!(answer_all(&mut t, company), ibm(&[Source::Sec]));
     }
 
+    /// `?` explains the terms of the open report, and all can be reached.
     #[test]
     fn the_terms_on_display_are_explained() {
         let dir = TempDir::new("terms");
@@ -992,6 +1051,7 @@ mod fundamentals_tab {
         assert!(t.app.symbols.search.query.ends_with('?'));
     }
 
+    /// The key hints must not be cut off at 80 columns.
     #[test]
     fn hints_fit_a_small_terminal() {
         let mut app = setup(None, Path::new("unused")).app;
@@ -1017,6 +1077,8 @@ mod fundamentals_tab {
         }
     }
 
+    /// Tries the arrow keys, page keys and wheel in a list that is longer than
+    /// the screen.
     #[test]
     fn symbols_and_reports_scroll_and_fold() {
         let mut t = symbols_open(Tab::Fundamentals, Path::new("unused"));
@@ -1078,6 +1140,7 @@ mod fundamentals_tab {
         assert!(render(&mut t.app, 80, 24).contains("CO19"));
     }
 
+    /// Enter on a fund says why it cannot be expanded.
     #[test]
     fn funds_have_no_reports() {
         let mut t = symbols_open(Tab::Fundamentals, Path::new("unused"));
@@ -1093,6 +1156,7 @@ mod fundamentals_tab {
         assert_eq!(text.matches("Balance sheet").count(), 1); // only IBM's
     }
 
+    /// Going right stops at the oldest year.
     #[test]
     fn periods_scroll_within_bounds() {
         let dir = TempDir::new("periods");
@@ -1128,6 +1192,7 @@ mod fundamentals_tab {
         press(&mut t.app, KeyCode::Enter);
     }
 
+    /// Ratios need reports from the SEC and prices from Tiingo.
     #[test]
     fn ratios_use_both_sources_and_are_worked_out_again_after_a_restart() {
         let dir = TempDir::new("ratios");
@@ -1171,6 +1236,7 @@ mod fundamentals_tab {
         Ok(reports)
     }
 
+    /// The rate is asked for once the reports show which currency it is.
     #[test]
     fn foreign_companies_need_an_exchange_rate() {
         let dir = TempDir::new("foreign");
@@ -1204,6 +1270,8 @@ mod fundamentals_tab {
         assert!(!dir.0.join("DKK").exists());
     }
 
+    /// Margins only need the reports, so they are shown while prices are
+    /// missing.
     #[test]
     fn without_prices_ratios_say_so() {
         let dir = TempDir::new("partial");
@@ -1224,6 +1292,7 @@ mod fundamentals_tab {
         assert!(render(&mut t.app, 140, 60).contains("P/E ratio"));
     }
 
+    /// A later success of another source must not hide why a report is missing.
     #[test]
     fn reasons_for_missing_reports_stay_visible() {
         let dir = TempDir::new("reasons");
@@ -1237,6 +1306,8 @@ mod fundamentals_tab {
         assert!(render(&mut t.app, 140, 40).contains("the SEC has no data"));
     }
 
+    /// Asking again is pointless until the limit is lifted, unless the user
+    /// wants to.
     #[test]
     fn a_limit_stops_the_rest_of_the_queue() {
         let dir = TempDir::new("limit");
@@ -1259,6 +1330,8 @@ mod fundamentals_tab {
         assert_eq!(answer_all(&mut t, company).len(), 3);
     }
 
+    /// The files keep the original figures, as later splits change the adjusted
+    /// ones.
     #[test]
     fn dividends_are_shown_in_todays_shares_but_saved_as_received() {
         let dir = TempDir::new("dividends");
@@ -1274,6 +1347,7 @@ mod fundamentals_tab {
         assert!(csv.contains("2025-06-01,3\n"), "{csv}");
     }
 
+    /// Picks stocks, compares two reports, and takes stocks out and in again.
     #[test]
     fn stocks_are_compared_and_toggled() {
         let dir = TempDir::new("compare");

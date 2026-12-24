@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+// chrono: dates. ratatui: key and mouse events, and `Rect` for areas of the
+// screen.
 use chrono::NaiveDate;
 use ratatui::{
     crossterm::event::{
@@ -29,6 +31,7 @@ use crate::{
     },
 };
 
+/// The tabs, from left to right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Lists,
@@ -38,8 +41,10 @@ pub enum Tab {
 }
 
 impl Tab {
+    /// All tabs, in the order of the tab bar and of F1 to F4.
     pub const ALL: [Tab; 4] = [Tab::Lists, Tab::Fred, Tab::Stocks, Tab::Fundamentals];
 
+    /// The name in the tab bar.
     pub fn label(self) -> &'static str {
         match self {
             Tab::Lists => "Lists",
@@ -49,6 +54,8 @@ impl Tab {
         }
     }
 
+    /// The tab `delta` places further on. `rem_euclid` is a remainder that is
+    /// never negative, so going left from the first tab gives the last.
     fn step(self, delta: isize) -> Self {
         Self::ALL[(self as isize + delta).rem_euclid(Self::ALL.len() as isize) as usize]
     }
@@ -64,6 +71,7 @@ pub struct Marquee {
     since: Instant,
 }
 
+/// How long the scrolling text stays before it moves by one character.
 const MARQUEE_STEP: Duration = Duration::from_millis(150);
 
 /// Where things were last drawn, for mouse hit testing.
@@ -81,6 +89,7 @@ pub struct Hits {
 }
 
 impl Hits {
+    /// What the button under the mouse does, if there is one.
     pub fn button_at(&self, pos: Position) -> Option<Action> {
         self.buttons
             .iter()
@@ -90,6 +99,7 @@ impl Hits {
 }
 
 /// State that every tab uses.
+/// It is apart from the tabs, so that a tab can change both itself and this.
 pub struct Shared {
     pub today: NaiveDate,
     pub status: String,
@@ -98,6 +108,8 @@ pub struct Shared {
     pub marquee: Marquee,
 }
 
+/// The whole state of the app. Input changes it, and `ui::draw` shows it:
+/// ratatui draws the full screen from it each time.
 pub struct App {
     pub tab: Tab,
     pub shared: Shared,
@@ -109,6 +121,8 @@ pub struct App {
     pub quit: bool,
 }
 
+/// What `App::new` needs. Tests fill this in with channels of their own, so
+/// that they need no network.
 pub struct Setup {
     pub fred: Sender<fred::Request>,
     pub stocks: Senders,
@@ -120,6 +134,7 @@ pub struct Setup {
 }
 
 impl App {
+    /// Builds the app, and brings back what the last session had.
     pub fn new(setup: Setup) -> Self {
         let mut app = Self {
             tab: Tab::Lists,
@@ -157,6 +172,7 @@ impl App {
         app
     }
 
+    /// What to remember for the next run.
     pub fn session(&self) -> Session {
         Session {
             series: self.fred.saved_series(),
@@ -187,6 +203,8 @@ impl App {
         }
     }
 
+    /// Does what the Lists tab has decided, as only the app can reach every
+    /// tab.
     fn carry_out(&mut self, wanted: Option<Wanted>) {
         match wanted {
             Some(Wanted::Load(list)) => self.load_list(list, false),
@@ -247,6 +265,7 @@ impl App {
         self.lists.open_form(list, &mut self.shared);
     }
 
+    /// The panel that gets the keys in the open tab.
     pub fn focus(&self) -> Focus {
         match self.tab {
             Tab::Lists => self.lists.focus,
@@ -278,10 +297,13 @@ impl App {
         changed && marquee.active
     }
 
+    /// Passes an answer from FRED to its tab.
     pub fn on_fred(&mut self, response: fred::Response) {
         self.fred.on_response(response, &mut self.shared);
     }
 
+    /// Takes in an answer about stocks. If a request limit was reached, the
+    /// requests that were still waiting are answered as failed too.
     pub fn on_stock_data(&mut self, response: Response) {
         let dropped = self.symbols.on_answer(&response, &mut self.shared);
         for response in std::iter::once(response).chain(dropped) {
@@ -290,12 +312,15 @@ impl App {
         self.update_stocks();
     }
 
+    /// Lets the Stocks tab get prices, but only while it is open, to save
+    /// requests.
     fn update_stocks(&mut self) {
         if self.tab == Tab::Stocks {
             self.stocks.update(&mut self.symbols, &mut self.shared);
         }
     }
 
+    /// Passes one answer to the shared symbols.
     fn on_answer(&mut self, response: Response) {
         let shared = &mut self.shared;
         match response {
@@ -308,6 +333,8 @@ impl App {
         }
     }
 
+    /// Decides who gets a key. An open form or question comes first, then the
+    /// keys that work in every tab, and then the open tab.
     pub fn on_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
@@ -369,6 +396,7 @@ impl App {
         self.update_stocks();
     }
 
+    /// Goes to a tab.
     fn open_tab(&mut self, tab: Tab) {
         if tab != self.tab {
             self.tab = tab;
@@ -381,6 +409,8 @@ impl App {
         }
     }
 
+    /// Remembers where the mouse is, and passes clicks and the wheel to the
+    /// open tab.
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
         let pos = Position::new(mouse.column, mouse.row);
         self.shared.mouse = Some(pos);
@@ -423,6 +453,7 @@ impl App {
     }
 }
 
+// The tests are in a file of their own, as there are many.
 #[cfg(test)]
 #[path = "app_tests.rs"]
 pub mod tests;
