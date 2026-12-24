@@ -11,7 +11,8 @@ use super::{
     format::{format_compact, format_value, humanize},
     layout,
     plot_panel::{color, draw_plot_panel},
-    widgets::{draw_message, draw_symbol_search, marquee, panel, selection_style},
+    terms::draw_terms,
+    widgets::{draw_list, draw_message, draw_symbol_search, marquee, panel, selection_style},
 };
 use crate::{
     api::Source,
@@ -29,17 +30,18 @@ const CELL_WIDTH: usize = 12;
 pub fn hints(tab: &Fundamentals) -> &'static str {
     match tab.focus {
         Focus::Search => {
-            "Enter search · Esc leave search · Ctrl+U clear · F1-F3 tabs · Ctrl+C quit"
+            "Enter search · Esc leave search · Ctrl+U clear · F1-F4 tabs · Ctrl+C quit"
         }
-        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F3 tabs",
+        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F4 tabs",
         Focus::List => {
-            "q quit · Enter open · Space pick · c compare · w save · d remove · x X clear"
+            "Enter open · ←→ +- fold · Space pick · c compare · d remove · D clear · x files"
         }
+        Focus::Table if tab.help.is_some() => "? or Esc close · ↑↓ term · Tab panel · F1-F4 tabs",
         Focus::Table if tab.comparing => {
-            "Esc back · ↑↓ field · c end compare · a period · 1-5 range · v view · s scale"
+            "? help · Esc back · ↑↓ field · c end · a year/qtr · 1-5 range · v view · s scale"
         }
         Focus::Table => {
-            "Esc back · ↑↓ field · ←→ period · a annual/quarterly · c compare · r reload"
+            "? help · Esc back · ↑↓ field · ←→ dates · a year/qtr · c compare · r reload"
         }
     }
 }
@@ -55,15 +57,26 @@ pub fn draw(
     let [search, side, main] = layout(area);
     let [results, list] = Layout::vertical([Constraint::Fill(2), Constraint::Fill(3)]).areas(side);
     draw_symbol_search(frame, shared, symbols, search, results, tab.focus);
-    draw_list(frame, shared, tab, symbols, list);
-    if tab.comparing {
-        return draw_comparison(frame, shared, tab, symbols, main);
+    draw_symbols(frame, shared, tab, symbols, list);
+    let mut readout = None;
+    if tab.help.is_some() {
+        draw_terms(frame, tab, symbols, main);
+    } else if tab.comparing {
+        readout = draw_comparison(frame, shared, tab, symbols, main);
+    } else {
+        draw_report(frame, shared, tab, symbols, main);
     }
-    draw_report(frame, shared, tab, symbols, main);
-    None
+    if tab.open.is_some() {
+        // On the right of the panel's border, over a long title.
+        let button = Rect::new(main.right() - 5, main.y, 3, 1);
+        let text = if tab.help.is_some() { "[x]" } else { "[?]" };
+        frame.render_widget(Span::from(text).yellow().bold(), button);
+        shared.hits.help = button;
+    }
+    readout
 }
 
-fn draw_list(
+fn draw_symbols(
     frame: &mut Frame,
     shared: &mut Shared,
     tab: &mut Fundamentals,
@@ -116,7 +129,7 @@ fn draw_list(
                     "  loading...".to_string()
                 } else {
                     match symbols.reports.get(&key) {
-                        Some(loaded) if !loaded.complete => "  partial".to_string(),
+                        Some(loaded) if loaded.missing.is_some() => "  partial".to_string(),
                         Some(loaded) if loaded.fetched.date_naive() == shared.today => {
                             "  ✓".to_string()
                         }
@@ -136,10 +149,7 @@ fn draw_list(
             }
         }));
     }
-    let list = List::new(items)
-        .block(block)
-        .highlight_style(selection_style(focused));
-    frame.render_stateful_widget(list, area, &mut tab.list_state);
+    draw_list(frame, area, block, items, &mut tab.list_state, focused);
 }
 
 fn draw_report(
@@ -187,8 +197,8 @@ fn draw_report(
         title += &format!(" · {currency}");
     }
     title += split_note(key.1, symbols.reports.splits(&key.0).is_some());
-    if !loaded.complete {
-        title += " · prices missing";
+    if let Some(missing) = loaded.missing {
+        title += &format!(" · {missing}");
     }
     let source = match key.1 {
         ReportKind::Ratios => "calculated",
@@ -270,15 +280,14 @@ fn draw_comparison(
         .iter()
         .all(|(id, table)| table.is_none() || symbols.reports.splits(id).is_some());
     title += split_note(kind, splits_known);
-    let partial = |id: &String| {
-        symbols
-            .reports
-            .get(&(id.clone(), kind))
-            .is_some_and(|l| !l.complete)
+    let missing = |id: &String| {
+        let missing = symbols.reports.get(&(id.clone(), kind))?.missing?;
+        Some(format!(" · {id}: {missing}"))
     };
-    if tables.iter().any(|(id, _)| partial(id)) {
-        title += " · prices missing";
-    }
+    title += &tables
+        .iter()
+        .find_map(|(id, _)| missing(id))
+        .unwrap_or_default();
     let block = panel(title + " · latest values ", tab.focus == Focus::Table);
     let inner = block.inner(table_area);
     frame.render_widget(block, table_area);

@@ -13,7 +13,8 @@ use ratatui::{
 use crate::{
     api::{Symbol, fred::SeriesMeta},
     app::Shared,
-    nav::{Focus, SearchKey, clamp_selection, cycle, item_at, move_selection},
+    lists::{Content, List, ListedStock},
+    nav::{Focus, SearchKey, clamp_selection, cycle, item_at, list_key, move_selection},
     plot::{Data, Plot, Plotted},
     report::{Period, ReportKind},
     reports::{Fetch, Key},
@@ -82,9 +83,8 @@ fn prices(id: &str) -> Key {
 
 impl Stocks {
     pub fn restore(&mut self, session: StocksSession, symbols: &Symbols) {
-        self.plot.selected_range = session.range;
-        self.plot.scaling = session.scaling;
-        self.plot.view = session.view;
+        self.plot
+            .show_as(session.range, session.scaling, session.view);
         for stock in session.plotted {
             if let Some(entry) = symbols.entries.iter().find(|e| e.symbol.id == stock.symbol) {
                 self.plot
@@ -114,6 +114,46 @@ impl Stocks {
             range: self.plot.selected_range,
             scaling: self.plot.scaling,
             view: self.plot.view,
+        }
+    }
+
+    /// The symbols and what is plotted, as a list without a name.
+    pub fn as_list(&self, symbols: &Symbols) -> List {
+        let stocks = symbols.entries.iter().map(|e| ListedStock {
+            symbol: e.symbol.clone(),
+            plotted: self.plot.get(&e.symbol.id).is_some_and(|p| p.visible),
+        });
+        List {
+            name: String::new(),
+            description: String::new(),
+            range: self.plot.selected_range,
+            scaling: self.plot.scaling,
+            view: self.plot.view,
+            content: Content::Stocks(stocks.collect()),
+        }
+    }
+
+    /// Shows the symbols of a list, instead of the ones there or added to
+    /// them. `update` then loads the prices.
+    pub fn load(&mut self, list: &List, add: bool, symbols: &mut Symbols) {
+        let Content::Stocks(stocks) = &list.content else {
+            return;
+        };
+        symbols.load(stocks.iter().map(|s| s.symbol.clone()).collect(), add);
+        if !add {
+            self.plot.series.clear();
+            self.shown.clear();
+            self.plot.show_as(list.range, list.scaling, list.view);
+            self.list_state = ListState::default();
+        }
+        for stock in stocks.iter().filter(|s| s.plotted) {
+            if self.plot.get(&stock.symbol.id).is_none() {
+                self.plot.add(meta(&stock.symbol), true, Data::Idle);
+            }
+        }
+        self.focus = Focus::List;
+        if self.list_state.selected().is_none() {
+            self.list_state.select(Some(0));
         }
     }
 
@@ -197,14 +237,9 @@ impl Stocks {
 
     fn on_list_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let count = symbols.entries.len();
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                return move_selection(&mut self.list_state, count, -1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                return move_selection(&mut self.list_state, count, 1);
-            }
-            _ => {}
+        let page = usize::from(shared.hits.list.height);
+        if list_key(&mut self.list_state, count, page, code) {
+            return;
         }
         let Some(symbol) = self.selected_symbol(symbols).cloned() else {
             return;

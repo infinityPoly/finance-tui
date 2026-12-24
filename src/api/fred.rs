@@ -5,11 +5,14 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::Http;
-use crate::series::Point;
+use super::{Failure, Http, NewReports, Source, handle_reports};
+use crate::{
+    report::{Report, ReportKind, Table},
+    series::Point,
+};
 
 const BASE_URL: &str = "https://api.stlouisfed.org/fred";
 
@@ -57,6 +60,69 @@ pub fn spawn(api_key: String) -> (Sender<Request>, Receiver<Response>) {
             Response::Load { series_id, result }
         }
     })
+}
+
+/// Gets exchange rates on a thread of its own, for the ratios.
+pub fn spawn_rates(api_key: String) -> (Sender<super::Request>, Receiver<super::Response>) {
+    let http = Http::new("api_key", api_key);
+    super::spawn_worker(Duration::ZERO, move |request| {
+        handle_reports(Source::Fred, request, |currency| {
+            exchange_rate(&http, currency).map_err(|error| Failure {
+                message: http.describe(&error),
+                limited: false,
+            })
+        })
+    })
+}
+
+/// The daily series for a currency, and whether it gives the dollars for one
+/// unit of the currency instead of the other way round.
+fn rate_series(currency: &str) -> Option<(&'static str, bool)> {
+    Some(match currency {
+        "AUD" => ("DEXUSAL", true),
+        "BRL" => ("DEXBZUS", false),
+        "CAD" => ("DEXCAUS", false),
+        "CHF" => ("DEXSZUS", false),
+        "CNY" => ("DEXCHUS", false),
+        "DKK" => ("DEXDNUS", false),
+        "EUR" => ("DEXUSEU", true),
+        "GBP" => ("DEXUSUK", true),
+        "HKD" => ("DEXHKUS", false),
+        "INR" => ("DEXINUS", false),
+        "JPY" => ("DEXJPUS", false),
+        "KRW" => ("DEXKOUS", false),
+        "LKR" => ("DEXSLUS", false),
+        "MXN" => ("DEXMXUS", false),
+        "MYR" => ("DEXMAUS", false),
+        "NOK" => ("DEXNOUS", false),
+        "NZD" => ("DEXUSNZ", true),
+        "SEK" => ("DEXSDUS", false),
+        "SGD" => ("DEXSIUS", false),
+        "THB" => ("DEXTHUS", false),
+        "TWD" => ("DEXTAUS", false),
+        "ZAR" => ("DEXSFUS", false),
+        _ => return None,
+    })
+}
+
+fn exchange_rate(http: &Http, currency: &str) -> Result<NewReports> {
+    let (series, inverse) =
+        rate_series(currency).ok_or_else(|| anyhow!("FRED has no daily rate for {currency}"))?;
+    let table = rate_table(observations(http, series)?, inverse);
+    let tables = vec![table];
+    Ok(vec![(ReportKind::ExchangeRate, Report { tables })])
+}
+
+/// How much of a currency one dollar buys, newest first.
+fn rate_table(points: Vec<Point>, inverse: bool) -> Table {
+    let rows = points.iter().rev().filter(|p| p.value > 0.0).map(|p| {
+        let value = if inverse { 1.0 / p.value } else { p.value };
+        vec![p.date.to_string(), format!("{value:.6}")]
+    });
+    Table {
+        rows: rows.collect(),
+        columns: ["date", "perDollar"].map(String::from).to_vec(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -146,5 +212,25 @@ mod tests {
             points.iter().map(|p| p.value).collect::<Vec<_>>(),
             [1.5, -2.0]
         );
+    }
+
+    #[test]
+    fn rates_are_what_a_dollar_buys() {
+        let point = |date: &str, value| Point {
+            date: date.parse().unwrap(),
+            value,
+        };
+        let points = || vec![point("2025-12-30", 1.25), point("2025-12-31", 1.6)];
+        assert_eq!(
+            rate_table(points(), false).rows,
+            [["2025-12-31", "1.600000"], ["2025-12-30", "1.250000"]]
+        );
+        // Euros come as dollars per euro.
+        assert_eq!(rate_series("EUR"), Some(("DEXUSEU", true)));
+        assert_eq!(
+            rate_table(points(), true).rows[0],
+            ["2025-12-31", "0.625000"]
+        );
+        assert_eq!(rate_series("XXX"), None);
     }
 }

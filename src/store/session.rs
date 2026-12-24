@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::write_atomically;
 use crate::{
     api::{Symbol, fred::SeriesMeta},
-    app::Tab,
+    lists::Kind,
     plot::View,
     series::{Range, Scaling},
 };
@@ -22,14 +22,37 @@ pub struct Session {
     pub scaling: Scaling,
     pub view: View,
     #[serde(default)]
-    pub tab: Tab,
-    #[serde(default)]
     pub symbols: Vec<Symbol>,
     #[serde(default)]
     pub stocks: Option<StocksSession>,
     /// Symbols picked for comparison in the Fundamentals tab.
     #[serde(default)]
     pub compared: Vec<String>,
+    #[serde(default)]
+    pub lists: LoadedLists,
+}
+
+/// Names of the lists that were last loaded into each tab, or saved from it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoadedLists {
+    fred: Option<String>,
+    stocks: Option<String>,
+}
+
+impl LoadedLists {
+    pub fn get(&self, kind: Kind) -> Option<&str> {
+        match kind {
+            Kind::Fred => self.fred.as_deref(),
+            Kind::Stocks => self.stocks.as_deref(),
+        }
+    }
+
+    pub fn set(&mut self, kind: Kind, name: Option<String>) {
+        match kind {
+            Kind::Fred => self.fred = name,
+            Kind::Stocks => self.stocks = name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,7 +104,6 @@ mod tests {
             range: Range::Y5,
             scaling: Scaling::MinMax,
             view: View::Separate,
-            tab: Tab::Stocks,
             symbols: Vec::new(),
             stocks: Some(StocksSession {
                 plotted: vec![SavedStock {
@@ -93,6 +115,10 @@ mod tests {
                 view: View::Overlay,
             }),
             compared: vec!["IBM".into()],
+            lists: LoadedLists {
+                fred: Some("Bonds".into()),
+                stocks: None,
+            },
         };
         save(&path, &session).unwrap();
         assert_eq!(load(&path).unwrap(), Some(session));
@@ -103,10 +129,9 @@ mod tests {
     #[test]
     fn sessions_from_before_the_stock_tabs_still_load() {
         let old = r#"{"series": [{"meta": {"id": "GDP", "title": "GDP", "units": "B", "units_short": "B",
-            "frequency_short": "Q"}, "visible": true}], "range": "Y10", "scaling": "Auto", "view": "Overlay"}"#;
+            "frequency_short": "Q"}, "visible": true}], "range": "Y10", "scaling": "Auto", "view": "Overlay", "tab": "Stocks"}"#;
         let session: Session = serde_json::from_str(old).unwrap();
         assert_eq!(session.series[0].meta.id, "GDP");
-        assert_eq!(session.tab, Tab::Fred);
         assert!(session.stocks.is_none());
     }
 

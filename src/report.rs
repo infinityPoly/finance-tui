@@ -18,6 +18,8 @@ pub enum ReportKind {
     Ratios,
     /// Daily closing prices, shown in the Stocks tab.
     Prices,
+    /// What a dollar costs in a currency, for the ratios of foreign companies.
+    ExchangeRate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +62,7 @@ impl ReportKind {
             ReportKind::Splits => "Splits",
             ReportKind::Ratios => "Ratios",
             ReportKind::Prices => "Closing prices",
+            ReportKind::ExchangeRate => "Exchange rate",
         }
     }
 
@@ -69,11 +72,13 @@ impl ReportKind {
             ReportKind::IncomeStatement | ReportKind::BalanceSheet | ReportKind::CashFlow => {
                 &[Source::Sec]
             }
-            // Splits come with the prices.
+            // Splits come with the prices. The ratios of foreign companies also
+            // need an exchange rate: see `Reports::rate_for`.
             ReportKind::Eps | ReportKind::Shares | ReportKind::Ratios => {
                 &[Source::Sec, Source::Tiingo]
             }
             ReportKind::Dividends | ReportKind::Splits | ReportKind::Prices => &[Source::Tiingo],
+            ReportKind::ExchangeRate => &[Source::Fred],
         }
     }
 
@@ -103,6 +108,7 @@ impl ReportKind {
             ReportKind::Splits => &["splits.csv"],
             ReportKind::Ratios => &["ratios_annual.csv", "ratios_quarterly.csv"],
             ReportKind::Prices => &["prices.csv"],
+            ReportKind::ExchangeRate => &["exchange_rate.csv"],
         }
     }
 
@@ -133,8 +139,12 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
 }
 
-/// Fields that say the same thing for every period, so are not shown as rows.
-const CONSTANT_FIELDS: [&str; 2] = ["reportedCurrency", "filed"];
+/// How many of the shares in a company's reports one share listed in the US
+/// stands for. Empty if unknown.
+pub const PER_LISTED_SHARE: &str = "ordinarySharesPerListedShare";
+
+/// Fields about the figures, not shown as rows.
+pub const CONSTANT_FIELDS: [&str; 3] = ["reportedCurrency", "filed", PER_LISTED_SHARE];
 
 impl Table {
     /// Indexes of the columns worth showing: not the date, not constant, and

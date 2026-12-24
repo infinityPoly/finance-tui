@@ -1,5 +1,6 @@
 mod api;
 mod app;
+mod lists;
 mod nav;
 mod plot;
 mod ratios;
@@ -10,6 +11,7 @@ mod splits;
 mod store;
 mod symbols;
 mod tabs;
+mod terms;
 mod ui;
 
 use std::{
@@ -63,20 +65,26 @@ fn main() -> Result<()> {
         })
     });
 
+    let (rates, rate_responses) = fred::spawn_rates(fred_key.clone());
     let (fred_requests, fred_responses) = fred::spawn(fred_key);
     let (sec, sec_responses) = key("SEC_CONTACT").map(sec::spawn).unzip();
     let (tiingo, tiingo_responses) = key("TIINGO_KEY").map(tiingo::spawn).unzip();
-    let stock_responses = [sec_responses, tiingo_responses];
+    let stock_responses = [sec_responses, tiingo_responses, Some(rate_responses)];
     let responses = Responses {
         fred: fred_responses,
         stocks: stock_responses.into_iter().flatten().collect(),
     };
     let mut app = App::new(Setup {
         fred: fred_requests,
-        stocks: Senders { sec, tiingo },
+        stocks: Senders {
+            sec,
+            tiingo,
+            fred: Some(rates),
+        },
         today: chrono::Local::now().date_naive(),
         session,
         reports_dir: "fundamentals".into(),
+        lists_path: state_dir.map(|dir| dir.join("lists.json")),
     });
     if let Some(problem) = problem {
         app.shared.status = problem;

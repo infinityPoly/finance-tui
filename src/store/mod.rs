@@ -1,6 +1,7 @@
 //! Everything the app keeps on disk.
 
 pub mod export;
+pub mod lists;
 pub mod reports;
 pub mod session;
 

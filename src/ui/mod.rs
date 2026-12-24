@@ -3,9 +3,11 @@
 pub mod chart;
 pub mod format;
 mod fred;
-mod fundamentals;
+pub mod fundamentals;
+pub mod lists;
 mod plot_panel;
 mod stocks;
+mod terms;
 pub mod widgets;
 
 use ratatui::{
@@ -16,7 +18,10 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::app::{App, Hits, Tab};
+use crate::{
+    app::{App, Hits, Tab},
+    tabs::lists::Current,
+};
 
 const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 17;
@@ -38,9 +43,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(area);
 
-    draw_tabs(frame, app, tabs);
+    let current = app.current();
+    draw_tabs(frame, app, &current, tabs);
     let shared = &mut app.shared;
     let (readout, hint) = match app.tab {
+        Tab::Lists => {
+            lists::draw(frame, shared, &mut app.lists, &current, body);
+            (None, lists::HINTS)
+        }
         Tab::Fred => (
             fred::draw(frame, shared, &mut app.fred, body),
             fred::hints(&app.fred),
@@ -54,14 +64,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             fundamentals::hints(&app.fundamentals),
         ),
     };
+    let question = app.lists.question().map(|text| Line::from(text).yellow());
+    let readout = question.or(readout);
     frame.render_widget(
         readout.unwrap_or_else(|| Line::from(app.shared.status.as_str())),
         status,
     );
     frame.render_widget(Line::from(hint).dark_gray(), hints);
+    if let Some(form) = &app.lists.form {
+        lists::draw_form(frame, &app.lists, form);
+    }
 }
 
-fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
+fn draw_tabs(frame: &mut Frame, app: &mut App, current: &Current, area: Rect) {
     let mut x = area.x;
     for (i, tab) in Tab::ALL.into_iter().enumerate() {
         let label = format!(" F{} {} ", i + 1, tab.label());
@@ -75,13 +90,30 @@ fn draw_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
         app.shared.hits.tabs.push((rect, tab));
         x = rect.right() + 1;
     }
+    // On the right, the list this tab shows.
+    let Some(list) = app.kind().and_then(|kind| app.lists.loaded(kind)) else {
+        return;
+    };
+    let mut text = format!("List: {}", list.name);
+    if !list.has_same_items(current.of(list.kind())) {
+        text += " (changed)";
+    }
+    let width = Line::from(text.as_str()).width() as u16;
+    if x + width <= area.right() {
+        let rect = Rect::new(area.right() - width, area.y, width, 1);
+        frame.render_widget(Line::from(text).gray(), rect);
+    }
+}
+
+/// Width of the column on the left of every tab.
+fn side_width(area: Rect) -> u16 {
+    (area.width * 3 / 10).clamp(24, 44)
 }
 
 /// Splits a tab into a search box on top, a side column and a main area.
 fn layout(area: Rect) -> [Rect; 3] {
     let [search, body] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
-    let side_width = (area.width * 3 / 10).clamp(24, 44);
     let [side, main] =
-        Layout::horizontal([Constraint::Length(side_width), Constraint::Min(0)]).areas(body);
+        Layout::horizontal([Constraint::Length(side_width(area)), Constraint::Min(0)]).areas(body);
     [search, side, main]
 }

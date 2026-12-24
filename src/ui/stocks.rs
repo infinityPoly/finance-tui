@@ -3,13 +3,13 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Stylize},
     text::{Line, Span},
-    widgets::{List, ListItem},
+    widgets::ListItem,
 };
 
 use super::{
     layout,
     plot_panel::{color, draw_plot_panel},
-    widgets::{draw_symbol_search, marquee, panel, selection_style},
+    widgets::{draw_list, draw_symbol_search, marquee, panel},
 };
 use crate::{
     api::Source,
@@ -23,10 +23,10 @@ use crate::{
 pub fn hints(stocks: &Stocks) -> &'static str {
     match stocks.focus {
         Focus::Search => {
-            "Enter search · Esc leave search · Ctrl+U clear · F1-F3 tabs · Ctrl+C quit"
+            "Enter search · Esc leave search · Ctrl+U clear · F1-F4 tabs · Ctrl+C quit"
         }
-        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F3 tabs",
-        _ => "q quit · Enter plot · r reload · w save · d remove · 1-5 range · v view · s e",
+        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F4 tabs",
+        _ => "Enter plot · r reload · w keep · d remove · D clear all · S save list · v view",
     }
 }
 
@@ -111,8 +111,12 @@ fn draw_symbols(
         spans.push(Span::from(format!("  {name}")).gray());
         ListItem::new(Line::from(spans))
     });
-    let list = List::new(items)
-        .block(block)
-        .highlight_style(selection_style(focused));
-    frame.render_stateful_widget(list, area, &mut stocks.list_state);
+    draw_list(
+        frame,
+        area,
+        block,
+        items.collect(),
+        &mut stocks.list_state,
+        focused,
+    );
 }

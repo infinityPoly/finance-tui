@@ -65,6 +65,23 @@ pub fn move_selection(state: &mut ListState, len: usize, delta: isize) {
     }
 }
 
+/// Moves the selection if `code` is a key for that. `page` is the number of
+/// items in view. Returns whether it used the key.
+pub fn list_key(state: &mut ListState, len: usize, page: usize, code: KeyCode) -> bool {
+    let page = page.saturating_sub(1).max(1) as isize; // one item stays in view
+    let delta = match code {
+        KeyCode::Up | KeyCode::Char('k') => -1,
+        KeyCode::Down | KeyCode::Char('j') => 1,
+        KeyCode::PageUp => -page,
+        KeyCode::PageDown => page,
+        KeyCode::Home => -(len as isize),
+        KeyCode::End => len as isize,
+        _ => return false,
+    };
+    move_selection(state, len, delta);
+    true
+}
+
 /// Keeps the selection valid after the list has shrunk to `len`.
 pub fn clamp_selection(state: &mut ListState, len: usize) {
     state.select(

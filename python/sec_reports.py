@@ -19,9 +19,11 @@ from dataclasses import replace
 ANNUAL_FORMS = ("10-K", "20-F", "40-F")
 FORMS = ANNUAL_FORMS + ("10-Q", "6-K")
 
-# Our name: an EdgarTools synonym group and/or SEC names, best first.
+# Our name: an EdgarTools synonym group and/or SEC names, best first. The names
+# after those are of the international rules (IFRS) that most foreign companies
+# report by, such as Novo Nordisk.
 INCOME = {
-    "totalRevenue": ["revenue"],
+    "totalRevenue": ["revenue", "RevenueFromSaleOfGoods"],
     "costOfRevenue": ["cost_of_revenue"],
     "grossProfit": ["gross_profit"],
     "researchAndDevelopment": ["research_and_development"],
@@ -31,45 +33,117 @@ INCOME = {
     "interestExpense": ["interest_expense", "InterestExpenseDebt"],
     "incomeBeforeTax": ["income_before_tax"],
     "incomeTaxExpense": ["income_tax_expense"],
-    "netIncome": ["NetIncomeLoss", "ProfitLoss"],
+    "netIncome": ["NetIncomeLoss", "ProfitLossAttributableToOwnersOfParent", "ProfitLoss"],
 }
 BALANCE = {
     "totalAssets": ["total_assets"],
-    "totalCurrentAssets": ["total_current_assets"],
-    "cashAndCashEquivalents": ["CashAndCashEquivalentsAtCarryingValue", "cash_and_equivalents"],
+    "totalCurrentAssets": ["total_current_assets", "CurrentAssets"],
+    "cashAndCashEquivalents": [
+        "CashAndCashEquivalentsAtCarryingValue",
+        "cash_and_equivalents",
+        "CashAndCashEquivalents",
+        # Some companies, such as Lululemon, only report this total.
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+    ],
     "shortTermInvestments": ["MarketableSecuritiesCurrent", "short_term_investments"],
-    "currentNetReceivables": ["accounts_receivable"],
-    "inventory": ["inventory"],
-    "propertyPlantEquipment": ["property_plant_equipment"],
+    "currentNetReceivables": ["accounts_receivable", "CurrentTradeReceivables", "TradeAndOtherCurrentReceivables"],
+    "inventory": ["inventory", "Inventories"],
+    "propertyPlantEquipment": [
+        "property_plant_equipment",
+        "PropertyPlantAndEquipment",
+        "PropertyPlantAndEquipmentIncludingRightofuseAssets",
+    ],
     "goodwill": ["goodwill"],
-    "intangibleAssets": ["intangible_assets"],
+    "intangibleAssets": ["intangible_assets", "IntangibleAssetsOtherThanGoodwill"],
     "totalLiabilities": ["Liabilities"],
-    "totalCurrentLiabilities": ["total_current_liabilities"],
-    "currentAccountsPayable": ["accounts_payable"],
+    "totalCurrentLiabilities": ["total_current_liabilities", "CurrentLiabilities"],
+    "currentAccountsPayable": [
+        "accounts_payable",
+        "TradeAndOtherCurrentPayablesToTradeSuppliers",
+        "TradeAndOtherCurrentPayables",
+    ],
     "retainedEarnings": ["retained_earnings"],
-    "totalShareholderEquity": ["StockholdersEquity", "stockholders_equity"],
+    "totalShareholderEquity": ["StockholdersEquity", "EquityAttributableToOwnersOfParent", "stockholders_equity"],
 }
 CASH_FLOW = {
-    "operatingCashflow": ["operating_cash_flow"],
-    "capitalExpenditures": ["capex"],
+    "operatingCashflow": ["operating_cash_flow", "CashFlowsFromUsedInOperatingActivities"],
+    "capitalExpenditures": [
+        "capex",
+        "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+        # Together with software and the like, as Sony reports it.
+        "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwill"
+        "InvestmentPropertyAndOtherNoncurrentAssets",
+    ],
     "depreciationAndAmortization": [
         "DepreciationDepletionAndAmortization",
         "DepreciationAmortizationAndOther",
         "DepreciationAndAmortization",
+        "AdjustmentsForDepreciationAndAmortisationExpense",
+        "DepreciationAndAmortisationExpense",
     ],
-    "stockBasedCompensation": ["ShareBasedCompensation"],
-    "cashflowFromInvestment": ["investing_cash_flow"],
-    "cashflowFromFinancing": ["financing_cash_flow"],
-    "dividendPayout": ["dividends_paid", "PaymentsOfOrdinaryDividends"],
-    "shareRepurchases": ["share_repurchases"],
+    "stockBasedCompensation": ["ShareBasedCompensation", "AdjustmentsForSharebasedPayments"],
+    "cashflowFromInvestment": ["investing_cash_flow", "CashFlowsFromUsedInInvestingActivities"],
+    "cashflowFromFinancing": ["financing_cash_flow", "CashFlowsFromUsedInFinancingActivities"],
+    "dividendPayout": [
+        "dividends_paid",
+        "PaymentsOfOrdinaryDividends",
+        "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities",
+        "DividendsPaidClassifiedAsFinancingActivities",
+    ],
+    "shareRepurchases": ["share_repurchases", "PurchaseOfTreasuryShares", "PaymentsToAcquireOrRedeemEntitysShares"],
 }
 SHARES = {
-    "sharesDiluted": ["WeightedAverageNumberOfDilutedSharesOutstanding"],
-    "sharesBasic": ["WeightedAverageNumberOfSharesOutstandingBasic"],
+    "sharesDiluted": [
+        "WeightedAverageNumberOfDilutedSharesOutstanding",
+        "AdjustedWeightedAverageShares",
+    ],
+    "sharesBasic": ["WeightedAverageNumberOfSharesOutstandingBasic", "WeightedAverageShares"],
 }
 EPS = {
-    "epsDiluted": ["EarningsPerShareDiluted", "EarningsPerShareBasicAndDiluted"],
-    "epsBasic": ["EarningsPerShareBasic", "EarningsPerShareBasicAndDiluted"],
+    "epsDiluted": [
+        "EarningsPerShareDiluted",
+        "EarningsPerShareBasicAndDiluted",
+        "DilutedEarningsLossPerShare",
+        "DilutedEarningsLossPerShareFromContinuingOperations",
+    ],
+    "epsBasic": [
+        "EarningsPerShareBasic",
+        "EarningsPerShareBasicAndDiluted",
+        "BasicEarningsLossPerShare",
+        "BasicEarningsLossPerShareFromContinuingOperations",
+    ],
+}
+# How many of a foreign company's ordinary shares, which its reports count, one
+# share listed in the US stands for. The date is when that last changed: figures
+# filed earlier count other shares. There is no list of these to download, but
+# the first page of a company's yearly report (form 20-F) usually says it. Check
+# there before adding one.
+ORDINARY_SHARES = {
+    "ARM": (1, None),
+    "ASML": (1, None),
+    "AZN": (1, "2026-02-02"),
+    "BABA": (8, "2019-07-30"),
+    "BHP": (2, None),
+    "BP": (6, None),
+    "DEO": (4, None),
+    "GSK": (2, None),
+    "HDB": (3, None),
+    "HMC": (3, "2023-10-01"),
+    "HSBC": (5, None),
+    "INFY": (1, None),
+    "NVO": (1, None),
+    "NVS": (1, None),
+    "RDY": (1, None),
+    "RIO": (1, None),
+    "SAP": (1, None),
+    "SHEL": (2, None),
+    "SNY": (0.5, None),
+    "SONY": (1, None),
+    "TM": (10, "2021-10-01"),
+    "TSM": (5, None),
+    "TTE": (1, None),
+    "UL": (1, None),
+    "WIT": (1, None),
 }
 SHARES_FOR_EPS = {"epsDiluted": "sharesDiluted", "epsBasic": "sharesBasic"}
 
@@ -176,10 +250,13 @@ def fill(field, other):
         field.setdefault(end, value)
 
 
-def complete_income(income):
+def complete_income(facts, income, pick, unit):
     revenue, cost = income["totalRevenue"], income["costOfRevenue"]
     fill(income["grossProfit"], combine(lambda a, b: a - b, revenue, cost))
     income["ebit"] = combine(lambda a, b: a + b, income["incomeBeforeTax"], income["interestExpense"])
+    # Some companies, such as Nike, only report interest earned minus interest paid.
+    net = numbers(collect(facts, {"x": ["InterestIncomeExpenseNonoperatingNet"]}, pick, unit))["x"]
+    fill(income["ebit"], combine(lambda a, b: a - b, income["incomeBeforeTax"], net))
 
 
 def complete_cash_flow(facts, cash_flow, pick, unit):
@@ -197,16 +274,23 @@ def complete_balance(facts, balance, unit):
     fill(balance["totalLiabilities"], combine(lambda a, b: a - b, balance["totalAssets"], equity))
 
     # Companies split debt up differently, so add up what there is.
-    long_noncurrent = get("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations")
+    long_noncurrent = get(
+        "LongTermDebtNoncurrent",
+        "LongTermDebtAndCapitalLeaseObligations",
+        "LongTermNotesPayable",
+        "LongTermNotesAndLoans",
+        "LongtermBorrowings",  # international rules
+    )
     long_all = get("LongTermDebt")
     current_all = get("DebtCurrent")
-    borrowings = get("ShortTermBorrowings")
+    borrowings = get("ShortTermBorrowings", "ShorttermBorrowings")
     paper = get("CommercialPaper")
-    long_current = get("LongTermDebtCurrent")
+    long_current = get("LongTermDebtCurrent", "CurrentPortionOfLongtermBorrowings")
     # Companies using this name, such as IBM, include it in their borrowings.
     for end, value in get("LongTermDebtAndCapitalLeaseObligationsCurrent").items():
         if end not in borrowings:
             long_current.setdefault(end, value)
+    everything = get("Borrowings")  # international rules
     fill(borrowings, paper)
     balance["longTermDebt"], balance["shortTermDebt"], balance["totalDebt"] = {}, {}, {}
     for end in balance["totalAssets"]:
@@ -221,8 +305,12 @@ def complete_balance(facts, balance, unit):
         if long is not None:
             balance["longTermDebt"][end] = long
             balance["totalDebt"][end] = long + (short or 0)
-        elif short is not None:
-            balance["totalDebt"][end] = short
+        elif not short and short is not None:
+            balance["totalDebt"][end] = 0
+        # The company's own total covers parts that go by other names.
+        if everything.get(end, 0) > balance["totalDebt"].get(end, 0):
+            balance["totalDebt"][end] = everything[end]
+        # Otherwise some long-term debt may be missing, so there is no total.
 
 
 def last_quarters(quarters, years, net_income, shares):
@@ -245,12 +333,26 @@ def last_quarters(quarters, years, net_income, shares):
             quarters[end] = (round(by_year, 4), year.filing_date)
 
 
+def ordinary_shares(symbol, facts):
+    """Returns a function from a filing date to how many of the shares counted
+    in that filing one listed share stands for, or "" if that is unknown."""
+    if symbol in ORDINARY_SHARES:
+        count, since = ORDINARY_SHARES[symbol]
+        return lambda filed: str(count) if since is None or filed.isoformat() >= since else ""
+    yearly = [f for f in facts if (f.form_type or "").startswith(ANNUAL_FORMS) and f.filing_date]
+    newest = max(yearly, key=lambda f: f.filing_date, default=None)
+    # Foreign companies use form 20-F. Canadian ones, on 40-F, list the shares
+    # themselves, like American ones.
+    foreign = newest is not None and newest.form_type.startswith("20-F")
+    return lambda filed: "" if foreign else "1"
+
+
 def table(fields, ends, extra):
     """Newest first, with the date column first. Leaves out empty fields."""
     fields = {name: values for name, values in fields.items() if any(end in values for end in ends)}
     rows = []
     for end in sorted(ends, reverse=True):
-        row = [end.isoformat(), extra(end)]
+        row = [end.isoformat(), *extra(end)]
         for values in fields.values():
             value = values.get(end)
             row.append("" if value is None else f"{value:.4f}".rstrip("0").rstrip("."))
@@ -267,11 +369,16 @@ def reports(symbol):
         raise LookupError(f"the SEC has no financial data for {symbol}")
     facts = Facts(entity_facts)
 
-    units = [f.unit for name in ("Assets", "NetIncomeLoss", "ProfitLoss") for f in facts.by_name.get(name, [])]
-    units = [unit for unit in units if re.fullmatch(r"[A-Z]{3}", unit or "")]
-    if not units:
+    totals = [f for name in ("Assets", "NetIncomeLoss", "ProfitLoss") for f in facts.by_name.get(name, [])]
+    totals = [f for f in totals if re.fullmatch(r"[A-Z]{3}", f.unit or "")]
+    if not totals:
         raise LookupError(f"the SEC has no financial statements for {symbol}")
-    currency = max(set(units), key=units.count)
+    # Some companies add US dollars to a few figures, and some, such as Diageo,
+    # change currency: take the most common of those still in use.
+    units = [f.unit for f in totals]
+    newest = max(f.period_end for f in totals)
+    currency = max({f.unit for f in totals if f.period_end == newest}, key=units.count)
+    listed = ordinary_shares(symbol.upper(), entity_facts)
 
     result = {name: [] for name in ("income_statement", "balance_sheet", "cash_flow", "eps", "shares")}
     balance = numbers(collect(facts, BALANCE, balances, currency))
@@ -282,7 +389,7 @@ def reports(symbol):
         income = numbers(collect(facts, INCOME, pick, currency))
         cash_flow = numbers(collect(facts, CASH_FLOW, pick, currency))
         ends = set(income["netIncome"]) | set(income["totalRevenue"])
-        complete_income(income)
+        complete_income(facts, income, pick, currency)
         complete_cash_flow(facts, cash_flow, pick, currency)
 
         eps, shares, filed = {}, {}, {}
@@ -296,13 +403,13 @@ def reports(symbol):
             for field, years in yearly_shares.items():
                 fill(shares[field], {e: (f.numeric_value, f.filing_date) for e, f in years.items()})
 
-        def add(name, fields, extra_name, extra):
+        def add(name, fields, extra_names, extra):
             columns, rows = table(fields, ends, extra)
-            columns = ["fiscalDateEnding", extra_name, *columns]
+            columns = ["fiscalDateEnding", *extra_names, *columns]
             result[name].append({"columns": columns, "rows": rows})
 
         for name, fields in (("income_statement", income), ("balance_sheet", balance), ("cash_flow", cash_flow)):
-            add(name, fields, "reportedCurrency", lambda end: currency)
+            add(name, fields, ["reportedCurrency"], lambda end: [currency])
         for name, fields in (("eps", eps), ("shares", shares)):
             # The figures of a period nearly always come from the same filing.
             # If not, leave out those that would be adjusted wrongly.
@@ -314,7 +421,12 @@ def reports(symbol):
                 field: {end: value for end, (value, when) in values.items() if when == filed[end]}
                 for field, values in fields.items()
             }
-            add(name, same, "filed", lambda end: filed[end].isoformat() if end in filed else "")
+            add(
+                name,
+                same,
+                ["filed", "ordinarySharesPerListedShare"],
+                lambda end: [filed[end].isoformat(), listed(filed[end])] if end in filed else ["", ""],
+            )
     return result
 
 

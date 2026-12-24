@@ -87,6 +87,13 @@ impl Default for Plot {
 }
 
 impl Plot {
+    pub fn show_as(&mut self, range: Range, scaling: Scaling, view: View) {
+        self.selected_range = range;
+        self.scaling = scaling;
+        self.view = view;
+        self.chart_scroll = 0;
+    }
+
     pub fn add(&mut self, meta: SeriesMeta, visible: bool, data: Data) {
         let color = (0..)
             .find(|c| self.series.iter().all(|p| p.color != *c))
@@ -131,8 +138,8 @@ impl Plot {
             }
             KeyCode::Char('s') => self.apply(Action::CycleScaling, shared),
             KeyCode::Char('e') => shared.status = self.export(shared.today),
-            KeyCode::PageUp => self.scroll(-1),
-            KeyCode::PageDown => self.scroll(1),
+            KeyCode::PageUp if self.view == View::Separate => self.scroll(-1),
+            KeyCode::PageDown if self.view == View::Separate => self.scroll(1),
             _ => return false,
         }
         true

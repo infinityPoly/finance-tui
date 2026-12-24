@@ -23,15 +23,19 @@ const MAX_BODY_BYTES: u64 = 20 * 1024 * 1024;
 pub enum Source {
     Sec,
     Tiingo,
+    /// Only for exchange rates here. In requests and reports, these have the
+    /// currency in place of the symbol.
+    Fred,
 }
 
 impl Source {
-    pub const ALL: [Source; 2] = [Source::Sec, Source::Tiingo];
+    pub const ALL: [Source; 3] = [Source::Sec, Source::Tiingo, Source::Fred];
 
     pub fn name(self) -> &'static str {
         match self {
             Source::Sec => "the SEC",
             Source::Tiingo => "Tiingo",
+            Source::Fred => "FRED",
         }
     }
 
@@ -50,6 +54,7 @@ impl Source {
                 ReportKind::Dividends,
                 ReportKind::Splits,
             ],
+            Source::Fred => &[ReportKind::ExchangeRate],
         }
     }
 
@@ -57,6 +62,7 @@ impl Source {
         match self {
             Source::Sec => "reports",
             Source::Tiingo => "prices",
+            Source::Fred => "exchange rate",
         }
     }
 
@@ -67,6 +73,7 @@ impl Source {
             Source::Tiingo => {
                 "Add TIINGO_KEY=<your key> to .env and restart to find stocks and prices"
             }
+            Source::Fred => "Add FRED_KEY=<your key> to .env and restart to get exchange rates",
         }
     }
 }

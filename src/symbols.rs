@@ -11,9 +11,10 @@ use ratatui::{
 use crate::{
     api::{Failure, NewReports, Request, Response, Source, Symbol},
     app::Shared,
-    nav::{SearchBox, SearchKey, move_selection},
+    nav::{SearchBox, SearchKey, list_key},
     reports::{Download, Fetch, Key, Reports},
     store::reports::ReportStore,
+    ui::widgets::RESULT_HEIGHT,
 };
 
 pub struct Entry {
@@ -48,6 +49,7 @@ struct Queue {
 pub struct Senders {
     pub sec: Option<Sender<Request>>,
     pub tiingo: Option<Sender<Request>>,
+    pub fred: Option<Sender<Request>>,
 }
 
 impl Symbols {
@@ -65,6 +67,7 @@ impl Symbols {
                     requests: match source {
                         Source::Sec => senders.sec.take(),
                         Source::Tiingo => senders.tiingo.take(),
+                        Source::Fred => senders.fred.take(),
                     },
                     waiting: VecDeque::new(),
                     in_flight: false,
@@ -81,6 +84,35 @@ impl Symbols {
                 saved: true,
             })
             .collect();
+    }
+
+    /// Lists these symbols, instead of the ones there or added to them.
+    /// They are kept for the next run.
+    pub fn load(&mut self, wanted: Vec<Symbol>, add: bool) {
+        if !add {
+            let entries = std::mem::take(&mut self.entries);
+            for Entry { symbol, .. } in entries {
+                if wanted.iter().all(|w| w.id != symbol.id) {
+                    self.stop_reports(Some(&symbol.id));
+                }
+            }
+        }
+        for symbol in wanted {
+            match self.entries.iter_mut().find(|e| e.symbol.id == symbol.id) {
+                Some(entry) => entry.saved = true,
+                None => self.entries.push(Entry {
+                    symbol,
+                    saved: true,
+                }),
+            }
+        }
+    }
+
+    /// Marks all symbols as saved.
+    pub fn keep_all(&mut self) {
+        for entry in &mut self.entries {
+            entry.saved = true;
+        }
     }
 
     pub fn saved(&self) -> Vec<Symbol> {
@@ -144,6 +176,10 @@ impl Symbols {
     /// Downloads whatever these reports still need.
     pub fn fetch_reports(&mut self, wanted: &[Key], fetch: Fetch, shared: &mut Shared) {
         let needed = self.reports.needed(wanted, fetch, shared.today);
+        self.download(needed, shared);
+    }
+
+    fn download(&mut self, needed: Vec<Download>, shared: &mut Shared) {
         let mut names: Vec<&str> = Vec::new();
         let mut missing = None;
         for (symbol, source) in needed {
@@ -171,6 +207,7 @@ impl Symbols {
         shared: &mut Shared,
     ) {
         let result = result.map_err(|failure| failure.message);
+        let symbol = download.0.clone();
         if let Some(message) = self.reports.on_answer(download, result) {
             let left: usize = self
                 .queues
@@ -181,6 +218,11 @@ impl Symbols {
                 0 => message,
                 n => format!("{message} · {n} more to get"),
             };
+            // Only a company's reports tell which currency it uses.
+            let rate = self.reports.needed_rate(&symbol, shared.today);
+            if !rate.is_empty() {
+                self.download(rate, shared);
+            }
         }
     }
 
@@ -248,18 +290,15 @@ impl Symbols {
     /// a symbol that was opened.
     pub fn on_results_key(&mut self, code: KeyCode, shared: &mut Shared) -> Option<usize> {
         match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                move_selection(&mut self.results_state, self.results.len(), -1)
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                move_selection(&mut self.results_state, self.results.len(), 1)
-            }
             KeyCode::Enter => return self.open_result(),
             KeyCode::Char('w') => {
                 let index = self.open_result()?;
                 self.toggle_saved(index, shared);
             }
-            _ => {}
+            _ => {
+                let page = usize::from(shared.hits.results.height / RESULT_HEIGHT);
+                list_key(&mut self.results_state, self.results.len(), page, code);
+            }
         }
         None
     }

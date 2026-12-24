@@ -2,10 +2,13 @@
 
 use ratatui::{
     Frame,
-    layout::{Alignment, Constraint, Flex, Layout, Position, Rect},
+    layout::{Alignment, Constraint, Flex, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    widgets::{
+        Block, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
+        ScrollbarState,
+    },
 };
 
 use crate::{app::Shared, nav::Focus, symbols::Symbols};
@@ -31,6 +34,39 @@ pub fn selection_style(focused: bool) -> Style {
             .add_modifier(Modifier::BOLD)
     } else {
         Style::new()
+    }
+}
+
+/// Draws a list inside a panel, with a scrollbar if it does not fit. All items
+/// must be equally high.
+pub fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    block: Block<'static>,
+    items: Vec<ListItem>,
+    state: &mut ListState,
+    focused: bool,
+) {
+    let count = items.len();
+    let item_height = items.first().map_or(1, ListItem::height).max(1);
+    let shown = usize::from(block.inner(area).height) / item_height;
+    // Do not stay scrolled past the end when the list gets shorter.
+    let last_offset = count.saturating_sub(shown);
+    *state.offset_mut() = state.offset().min(last_offset);
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(selection_style(focused));
+    frame.render_stateful_widget(list, area, state);
+    if last_offset > 0 {
+        let mut position = ScrollbarState::new(last_offset + 1)
+            .position(state.offset())
+            .viewport_content_length(shown);
+        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .style(Style::new().fg(if focused { Color::Cyan } else { Color::Gray }));
+        // Over the panel's right border, between its corners.
+        frame.render_stateful_widget(bar, area.inner(Margin::new(0, 1)), &mut position);
     }
 }
 
@@ -60,17 +96,22 @@ pub fn draw_search(
     query: &str,
     focused: bool,
 ) {
+    draw_input(frame, area, title, query, focused);
+    shared.hits.search = area;
+}
+
+/// A box with one line of text being typed.
+pub fn draw_input(frame: &mut Frame, area: Rect, title: &'static str, text: &str, focused: bool) {
     let block = panel(title, focused);
     let inner = block.inner(area);
-    let text = Line::from(query);
-    // Keep the end of a long query in view, with room for the cursor.
+    let text = Line::from(text);
+    // Keep the end of a long text in view, with room for the cursor.
     let width = text.width() as u16;
     let scroll = (width + 1).saturating_sub(inner.width);
     frame.render_widget(Paragraph::new(text).scroll((0, scroll)).block(block), area);
     if focused {
         frame.set_cursor_position(Position::new(inner.x + width - scroll, inner.y));
     }
-    shared.hits.search = area;
 }
 
 /// One search result: an ID with short details, and a title below.
@@ -113,10 +154,7 @@ pub fn draw_results<'a>(
             Line::from(format!("  {}", fit(row.title, width.saturating_sub(2)))),
         ])
     });
-    let list = List::new(items)
-        .block(block)
-        .highlight_style(selection_style(focused));
-    frame.render_stateful_widget(list, area, state);
+    draw_list(frame, area, block, items.collect(), state, focused);
 }
 
 /// The search box and results shared by the Stocks and Fundamentals tabs.

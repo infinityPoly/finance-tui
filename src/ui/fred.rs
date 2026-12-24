@@ -3,25 +3,25 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Stylize,
     text::{Line, Span},
-    widgets::{List, ListItem},
+    widgets::ListItem,
 };
 
 use super::{
     layout,
     plot_panel::{color, draw_plot_panel},
-    widgets::{ResultRow, draw_results, draw_search, marquee, panel, selection_style},
+    widgets::{ResultRow, draw_list, draw_results, draw_search, marquee, panel},
 };
 use crate::{app::Shared, nav::Focus, plot::Data, tabs::fred::Fred};
 
 pub fn hints(fred: &Fred) -> &'static str {
     match fred.focus {
         Focus::Search => {
-            "Enter search · Esc leave search · Ctrl+U clear · F1-F3 tabs · Ctrl+C quit"
+            "Enter search · Esc leave search · Ctrl+U clear · F1-F4 tabs · Ctrl+C quit"
         }
         Focus::Results => {
             "q quit · / search · Enter add · Tab panel · 1-5 range · v view · s scale · e csv"
         }
-        _ => "q quit · / search · Enter hide · d remove · Tab panel · 1-5 range · v view · e csv",
+        _ => "/ search · Enter hide · d remove · D clear all · S save list · v view · e csv",
     }
 }
 
@@ -92,8 +92,12 @@ fn draw_plotted(frame: &mut Frame, shared: &mut Shared, fred: &mut Fred, area: R
             Span::from(format!("  {title}")).gray(),
         ]))
     });
-    let list = List::new(items)
-        .block(block)
-        .highlight_style(selection_style(focused));
-    frame.render_stateful_widget(list, area, &mut fred.list_state);
+    draw_list(
+        frame,
+        area,
+        block,
+        items.collect(),
+        &mut fred.list_state,
+        focused,
+    );
 }

@@ -7,7 +7,7 @@
 use chrono::NaiveDate;
 
 use crate::{
-    report::{Period, Report, ReportKind, Table, number},
+    report::{PER_LISTED_SHARE, Period, Report, ReportKind, Table, number},
     series::{Point, date_to_x, nearest},
     splits::{Split, adjust_table, decimals, share_factor},
 };
@@ -23,9 +23,39 @@ pub struct Inputs<'a> {
     pub splits: Option<Vec<Split>>,
     /// Unadjusted closing prices.
     pub prices: Option<&'a Report>,
+    /// What a dollar costs, for companies that report in another currency.
+    pub rates: Option<&'a Report>,
 }
 
-const COLUMNS: [&str; 21] = [
+impl Inputs<'_> {
+    /// Whether nothing says what a foreign company's listed share stands for.
+    pub fn lacks_listed_share(&self) -> bool {
+        let domestic = self.is_in_dollars();
+        let known = |table: &Table| {
+            let mut rows = table.rows.iter();
+            rows.any(|row| listed_share(table, row, domestic).is_some())
+        };
+        let tables = [self.eps, self.shares].map(|report| report.table(Period::Annual));
+        let mut with_figures = tables.iter().filter(|t| !t.fields().is_empty()).peekable();
+        with_figures.peek().is_some() && !with_figures.any(|table| known(table))
+    }
+
+    fn is_in_dollars(&self) -> bool {
+        let currency = self.income.table(Period::Annual).currency();
+        currency.is_none_or(|currency| currency == "USD")
+    }
+}
+
+/// How many of the shares in this row one listed share stands for. Files of
+/// earlier versions of the app do not say.
+fn listed_share(table: &Table, row: &[String], domestic: bool) -> Option<f64> {
+    match table.columns.iter().position(|c| c == PER_LISTED_SHARE) {
+        Some(column) => number(&row[column]).filter(|count| *count > 0.0),
+        None => domestic.then_some(1.0),
+    }
+}
+
+pub const COLUMNS: [&str; 22] = [
     "fiscalDateEnding",
     "gross_margin_pct",
     "operating_margin_pct",
@@ -33,6 +63,7 @@ const COLUMNS: [&str; 21] = [
     "free_cash_flow_margin_pct",
     "return_on_equity_pct",
     "return_on_assets_pct",
+    "return_on_invested_capital_pct",
     "revenue_growth_pct",
     "eps_growth_pct",
     "current_ratio",
@@ -51,10 +82,23 @@ const COLUMNS: [&str; 21] = [
 
 pub fn compute(inputs: &Inputs) -> Report {
     let splits = inputs.splits.as_deref();
-    let prices = inputs
-        .prices
-        .map(|r| r.table(Period::Annual).points(1))
-        .unwrap_or_default();
+    let points = |report: Option<&Report>| {
+        report
+            .map(|r| r.table(Period::Annual).points(1))
+            .unwrap_or_default()
+    };
+    let (prices, rates) = (points(inputs.prices), points(inputs.rates));
+    let domestic = inputs.is_in_dollars();
+    // In the currency of the reports, to compare with the figures there.
+    let price_on = |date: NaiveDate| {
+        let price = price_at(&prices, splits?, date)?;
+        let rate = if domestic {
+            1.0
+        } else {
+            point_near(&rates, date, 10)?.value // published once a week
+        };
+        Some(price * rate)
+    };
     let tables = [Period::Annual, Period::Quarterly].map(|period| {
         let source = |table: Table| Source {
             table,
@@ -70,9 +114,10 @@ pub fn compute(inputs: &Inputs) -> Report {
             cash_flow: source(inputs.cash_flow.table(period).clone()),
             eps: adjusted(ReportKind::Eps, inputs.eps),
             shares: adjusted(ReportKind::Shares, inputs.shares),
+            domestic,
         };
         let rows = company.income.table.rows.iter().map(|row| {
-            let price = splits.and_then(|splits| price_at(&prices, splits, row[0].parse().ok()?));
+            let price = row[0].parse().ok().and_then(price_on);
             company.ratios(&row[0], price)
         });
         Table {
@@ -91,6 +136,8 @@ struct Company {
     cash_flow: Source,
     eps: Source,
     shares: Source,
+    /// Whether it reports in dollars.
+    domestic: bool,
 }
 
 impl Company {
@@ -100,7 +147,8 @@ impl Company {
             balance,
             cash_flow,
             eps: per_share,
-            shares,
+            shares: share_counts,
+            domestic,
         } = self;
         let revenue = income.flow(date, "totalRevenue");
         let net_income = income.flow(date, "netIncome");
@@ -115,8 +163,15 @@ impl Company {
             .map(|(operating, capital)| operating - capital.abs());
         let dividends = cash_flow.flow(date, "dividendPayout").map(f64::abs);
         let eps = per_share.flow(date, "epsDiluted");
-        let shares = shares.at(date, "sharesDiluted");
-        let market_value = price.zip(shares).map(|(price, shares)| price * shares);
+        let shares = share_counts.at(date, "sharesDiluted");
+        // The price of one of the shares that the reports count.
+        let share_price = |counted_in: &Source| {
+            let row = &counted_in.table.rows[counted_in.row(date)?];
+            Some(price? / listed_share(&counted_in.table, row, *domestic)?)
+        };
+        let market_value = share_price(share_counts)
+            .zip(shares)
+            .map(|(price, shares)| price * shares);
         let percent = |a: Option<f64>, b: Option<f64>| ratio(a, b).map(|r| r * 100.0);
 
         let values = [
@@ -126,6 +181,7 @@ impl Company {
             percent(free_cash_flow, revenue),
             percent(net_income, equity),
             percent(net_income, balance.at(date, "totalAssets")),
+            percent(self.profit_after_tax(date), self.invested_capital(date)),
             growth(revenue, income.flow_year_before(date, "totalRevenue")),
             growth(eps, per_share.flow_year_before(date, "epsDiluted")),
             ratio(current_assets, current_liabilities),
@@ -142,7 +198,7 @@ impl Company {
             ratio(dividends, shares),
             percent(dividends, net_income),
             percent(dividends, market_value),
-            ratio(price, eps),
+            ratio(share_price(per_share), eps),
             ratio(market_value, revenue),
             ratio(market_value, equity),
             ratio(market_value, free_cash_flow),
@@ -150,6 +206,38 @@ impl Company {
         std::iter::once(date.to_string())
             .chain(values.map(|v| v.map(decimals).unwrap_or_default()))
             .collect()
+    }
+}
+
+/// The two parts of the return on invested capital (ROIC). Sources define it
+/// in different ways; this is a common one that uses few figures.
+impl Company {
+    /// Profit from the business, after tax but before paying lenders.
+    fn profit_after_tax(&self, date: &str) -> Option<f64> {
+        let flow = |field| self.income.flow(date, field);
+        let profit = flow("operatingIncome").or_else(|| flow("ebit"))?;
+        let tax = flow("incomeTaxExpense")?;
+        let before_tax = flow("incomeBeforeTax").or_else(|| Some(flow("netIncome")? + tax))?;
+        // One-off effects can take the rate out of bounds, and losses have none.
+        let rate = ratio(Some(tax), Some(before_tax)).map_or(0.0, |rate| rate.clamp(0.0, 1.0));
+        Some(profit * (1.0 - rate))
+    }
+
+    /// The money from owners and lenders that is at work in the business.
+    fn invested_capital(&self, date: &str) -> Option<f64> {
+        let at = |field| self.balance.at(date, field);
+        let debt = at("totalDebt").or_else(|| {
+            // Companies without debt may not report any, but some that do
+            // have it may not say how much.
+            let signs = [
+                at("shortTermDebt"),
+                at("longTermDebt"),
+                self.income.flow(date, "interestExpense"),
+            ];
+            let has_debt = signs.into_iter().flatten().any(|value| value != 0.0);
+            (!has_debt).then_some(0.0)
+        })?;
+        Some(at("totalShareholderEquity")? + debt - at("cashAndCashEquivalents")?)
     }
 }
 
@@ -162,11 +250,16 @@ fn growth(now: Option<f64>, before: Option<f64>) -> Option<f64> {
     Some((ratio(now, before)? - 1.0) * 100.0)
 }
 
+/// The value closest to a date, if at most so many days away.
+fn point_near(points: &[Point], date: NaiveDate, days: i64) -> Option<Point> {
+    let point = nearest(points, date_to_x(date))?;
+    ((point.date - date).num_days().abs() <= days).then_some(point)
+}
+
 /// The closing price at a period's end, in today's shares.
 fn price_at(closes: &[Point], splits: &[Split], date: NaiveDate) -> Option<f64> {
-    let close = nearest(closes, date_to_x(date))?;
-    let distance = (close.date - date).num_days().abs();
-    (distance <= 7).then(|| close.value / share_factor(splits, close.date))
+    let close = point_near(closes, date, 7)?;
+    Some(close.value / share_factor(splits, close.date))
 }
 
 struct Source {
@@ -250,31 +343,35 @@ mod tests {
             lines.iter().map(String::as_str).collect()
         }
 
-        let columns = "fiscalDateEnding,totalRevenue,grossProfit,operatingIncome,netIncome,ebit,interestExpense";
+        let columns = "fiscalDateEnding,totalRevenue,grossProfit,operatingIncome,netIncome,ebit,interestExpense,\
+                       incomeBeforeTax,incomeTaxExpense";
         let income = Report {
             tables: vec![
                 table(
                     columns,
                     &[
-                        "2025-12-31,1000,600,300,200,310,10",
-                        "2024-12-31,800,400,200,100,210,",
+                        "2025-12-31,1000,600,300,200,310,10,250,50",
+                        "2024-12-31,800,400,200,100,210,,,",
                     ],
                 ),
-                table(columns, &refs(&lines("250,150,75,50,80,2"))),
+                table(columns, &refs(&lines("250,150,75,50,80,2,62.5,12.5"))),
             ],
         };
         let columns = "fiscalDateEnding,totalCurrentAssets,totalCurrentLiabilities,inventory,\
-                       totalDebt,totalShareholderEquity,totalAssets";
+                       totalDebt,totalShareholderEquity,totalAssets,cashAndCashEquivalents";
         let balance = Report {
             tables: vec![
                 table(
                     columns,
                     &[
-                        "2025-12-31,400,200,100,250,500,2000",
-                        "2024-12-31,1,1,,1,-5,1000",
+                        "2025-12-31,400,200,100,250,500,2000,83.3333333333",
+                        "2024-12-31,1,1,,1,-5,1000,",
                     ],
                 ),
-                table(columns, &refs(&lines("400,200,100,250,500,2000"))),
+                table(
+                    columns,
+                    &refs(&lines("400,200,100,250,500,2000,83.3333333333")),
+                ),
             ],
         };
         let columns = "fiscalDateEnding,operatingCashflow,capitalExpenditures,dividendPayout";
@@ -320,6 +417,7 @@ mod tests {
             shares: &shares,
             splits,
             prices: Some(&prices),
+            rates: None,
         };
         let report = compute(&inputs);
         // A year made of four equal quarters gives the same ratios both ways.
@@ -331,6 +429,7 @@ mod tests {
                 ("free_cash_flow_margin_pct", "20"),
                 ("return_on_equity_pct", "40"),
                 ("return_on_assets_pct", "10"),
+                ("return_on_invested_capital_pct", "36"),
                 ("current_ratio", "2"),
                 ("quick_ratio", "1.5"),
                 ("debt_to_equity", "0.5"),
@@ -365,5 +464,94 @@ mod tests {
         let report = compute(&inputs);
         assert_eq!(get(&report, Period::Annual, 0, "pe_ratio"), "");
         assert_eq!(get(&report, Period::Annual, 0, "net_margin_pct"), "20");
+    }
+
+    #[test]
+    fn foreign_companies_are_valued_in_their_own_currency() {
+        // A listed share stands for three ordinary ones, and a dollar costs 80.
+        let report = |columns: &str, rows: &[&str]| Report {
+            tables: vec![table(columns, rows), Table::default()],
+        };
+        let income = report(
+            "fiscalDateEnding,reportedCurrency,totalRevenue",
+            &["2025-12-31,INR,8000", "2024-12-31,INR,8000"],
+        );
+        let nothing = report("fiscalDateEnding,reportedCurrency", &[]);
+        let columns = |field| format!("fiscalDateEnding,filed,{PER_LISTED_SHARE},{field}");
+        let rows = ["2025-12-31,2026-02-01,3,100", "2024-12-31,2025-02-01,,100"];
+        let eps = report(&columns("epsDiluted"), &rows);
+        let shares = report(&columns("sharesDiluted"), &rows);
+        let prices = report("date,close", &["2025-12-31,60", "2024-12-31,60"]);
+        let rates = report("date,perDollar", &["2025-12-24,80", "2024-12-31,80"]);
+        let mut inputs = Inputs {
+            income: &income,
+            balance: &nothing,
+            cash_flow: &nothing,
+            eps: &eps,
+            shares: &shares,
+            splits: Some(Vec::new()),
+            prices: Some(&prices),
+            rates: Some(&rates),
+        };
+        // 60 dollars are 4800 rupees for three shares, so 1600 for one.
+        let result = compute(&inputs);
+        assert_eq!(get(&result, Period::Annual, 0, "pe_ratio"), "16");
+        assert_eq!(get(&result, Period::Annual, 0, "ps_ratio"), "20");
+        assert_eq!(get(&result, Period::Annual, 0, "eps"), "100");
+        // Filed when a listed share stood for an unknown number.
+        assert_eq!(get(&result, Period::Annual, 1, "pe_ratio"), "");
+        assert!(!inputs.lacks_listed_share());
+
+        inputs.rates = None;
+        let result = compute(&inputs);
+        assert_eq!(get(&result, Period::Annual, 0, "pe_ratio"), "");
+        assert_eq!(get(&result, Period::Annual, 0, "eps"), "100");
+
+        // Files of earlier versions do not say how many shares it is.
+        let old = report("fiscalDateEnding,filed,epsDiluted", &["2025-12-31,,100"]);
+        (inputs.eps, inputs.shares, inputs.rates) = (&old, &nothing, Some(&rates));
+        assert_eq!(get(&compute(&inputs), Period::Annual, 0, "pe_ratio"), "");
+        assert!(inputs.lacks_listed_share());
+        // That only matters where there is something to divide by.
+        inputs.eps = &nothing;
+        assert!(!inputs.lacks_listed_share());
+    }
+
+    #[test]
+    fn return_on_invested_capital_copes_with_missing_figures() {
+        let company = |income: &str, balance: &str| {
+            let source = |columns: &str, row: &str| Source {
+                table: table(columns, &[&format!("2025-12-31,{row}")]),
+                trailing: false,
+            };
+            let columns = "date,operatingIncome,ebit,incomeBeforeTax,incomeTaxExpense,netIncome,interestExpense";
+            let income = source(columns, income);
+            let columns =
+                "date,totalShareholderEquity,totalDebt,shortTermDebt,cashAndCashEquivalents";
+            Company {
+                income,
+                balance: source(columns, balance),
+                cash_flow: source("date", ""),
+                eps: source("date", ""),
+                shares: source("date", ""),
+                domestic: true,
+            }
+        };
+        let profit = |income: &str| company(income, ",,,").profit_after_tax("2025-12-31");
+        assert_eq!(profit("100,120,80,20,60,"), Some(75.0));
+        assert_eq!(profit(",120,80,20,60,"), Some(90.0)); // EBIT instead
+        assert_eq!(profit("100,,,20,60,"), Some(75.0)); // 80 before tax
+        assert_eq!(profit("-50,,-60,-5,-55,"), Some(-50.0)); // no tax on a loss
+        assert_eq!(profit("100,,80,-20,100,"), Some(100.0)); // a tax refund
+        assert_eq!(profit(",,80,20,60,"), None);
+
+        let capital = |interest: &str, balance: &str| {
+            company(&format!(",,,,,{interest}"), balance).invested_capital("2025-12-31")
+        };
+        assert_eq!(capital("5", "300,200,50,100"), Some(400.0));
+        assert_eq!(capital("", "300,,,100"), Some(200.0)); // no sign of debt
+        assert_eq!(capital("5", "300,,,100"), None); // debt of unknown size
+        assert_eq!(capital("", "300,,50,100"), None);
+        assert_eq!(capital("", "300,200,50,"), None);
     }
 }

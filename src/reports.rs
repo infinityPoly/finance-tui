@@ -31,8 +31,8 @@ pub struct Loaded {
     pub report: Report,
     /// When it was downloaded. For ratios, that of the oldest part.
     pub fetched: DateTime<Local>,
-    /// False for ratios that lack prices.
-    pub complete: bool,
+    /// What some of the ratios lack.
+    pub missing: Option<&'static str>,
 }
 
 pub struct Reports {
@@ -70,10 +70,20 @@ impl Reports {
     }
 
     pub fn is_loading(&self, (symbol, kind): &Key) -> bool {
-        let sources = kind.sources().iter();
-        sources
-            .clone()
-            .any(|source| self.loading.contains(&(symbol.clone(), *source)))
+        let mut sources = kind.sources().iter();
+        sources.any(|source| self.loading.contains(&(symbol.clone(), *source)))
+            || (*kind == ReportKind::Ratios)
+                .then(|| self.rate_for(symbol))
+                .flatten()
+                .is_some_and(|rate| self.loading.contains(&rate))
+    }
+
+    /// The exchange rate that a company's ratios need: prices are in dollars,
+    /// but reports may not be. Unknown until there are reports.
+    fn rate_for(&self, symbol: &str) -> Option<Download> {
+        let income = self.get(&(symbol.to_string(), ReportKind::IncomeStatement))?;
+        let currency = income.report.table(Period::Annual).currency()?;
+        (currency != "USD").then(|| (currency.to_string(), Source::Fred))
     }
 
     /// Why a report could not be downloaded.
@@ -87,7 +97,7 @@ impl Reports {
             let loaded = self.loaded.get(&(symbol.clone(), *kind));
             loaded.is_some_and(|loaded| match source {
                 Source::Tiingo => loaded.fetched >= last_close(Utc::now()),
-                Source::Sec => loaded.fetched.date_naive() == today,
+                Source::Sec | Source::Fred => loaded.fetched.date_naive() == today,
             })
         })
     }
@@ -113,24 +123,49 @@ impl Reports {
         let mut needed: Vec<Download> = Vec::new();
         for (symbol, kind) in wanted {
             for source in kind.sources() {
-                let download = (symbol.clone(), *source);
-                self.read_from_disk(&download);
-                if fetch != Fetch::Automatic {
-                    self.failed.remove(&download);
-                }
-                let skip = (fetch != Fetch::Again && self.is_current(&download, today))
-                    || self.loading.contains(&download)
-                    || self.failed.contains_key(&download)
-                    || needed.contains(&download);
-                if !skip {
-                    needed.push(download);
-                }
+                self.need((symbol.clone(), *source), fetch, today, &mut needed);
+            }
+            if *kind == ReportKind::Ratios
+                && let Some(rate) = self.rate_for(symbol)
+            {
+                self.need(rate, fetch, today, &mut needed);
             }
         }
         needed.sort_by_key(|(symbol, source)| {
             self.loaded
                 .contains_key(&(symbol.clone(), source.reports()[0])) // stable
         });
+        self.loading.extend(needed.iter().cloned());
+        needed
+    }
+
+    /// Adds a download to those needed, unless there is no point.
+    fn need(
+        &mut self,
+        download: Download,
+        fetch: Fetch,
+        today: NaiveDate,
+        needed: &mut Vec<Download>,
+    ) {
+        self.read_from_disk(&download);
+        if fetch != Fetch::Automatic {
+            self.failed.remove(&download);
+        }
+        let skip = (fetch != Fetch::Again && self.is_current(&download, today))
+            || self.loading.contains(&download)
+            || self.failed.contains_key(&download)
+            || needed.contains(&download);
+        if !skip {
+            needed.push(download);
+        }
+    }
+
+    /// Like `needed`, for the exchange rate that goes with a company's reports.
+    pub fn needed_rate(&mut self, symbol: &str, today: NaiveDate) -> Vec<Download> {
+        let mut needed = Vec::new();
+        if let Some(rate) = self.rate_for(symbol) {
+            self.need(rate, Fetch::Automatic, today, &mut needed);
+        }
         self.loading.extend(needed.iter().cloned());
         needed
     }
@@ -154,14 +189,14 @@ impl Reports {
         for (kind, (report, fetched)) in reports {
             self.insert(key(kind), report, fetched);
         }
-        self.update_ratios(symbol);
+        self.update_ratios_with(&(symbol.clone(), *source));
     }
 
     fn insert(&mut self, key: Key, report: Report, fetched: DateTime<Local>) {
         let loaded = Loaded {
             report,
             fetched,
-            complete: true,
+            missing: None,
         };
         self.loaded.insert(key, loaded);
     }
@@ -192,7 +227,7 @@ impl Reports {
                     }
                     self.insert((symbol.clone(), kind), report, Local::now());
                 }
-                self.update_ratios(symbol);
+                self.update_ratios_with(&download);
                 Some(match problem {
                     None => format!("Loaded {what}"),
                     Some(error) => format!("Loaded {what}, but could not save it: {error:#}"),
@@ -213,6 +248,19 @@ impl Reports {
         }
     }
 
+    /// Works out again the ratios that use a download.
+    fn update_ratios_with(&mut self, download: &Download) {
+        if download.1 != Source::Fred {
+            return self.update_ratios(&download.0);
+        }
+        let symbols: HashSet<String> = self.loaded.keys().map(|(id, _)| id.clone()).collect();
+        for symbol in symbols {
+            if self.rate_for(&symbol).as_ref() == Some(download) {
+                self.update_ratios(&symbol);
+            }
+        }
+    }
+
     fn update_ratios(&mut self, symbol: &str) {
         let get = |kind| self.loaded.get(&(symbol.to_string(), kind));
         let (Some(income), Some(balance), Some(cash_flow), Some(eps), Some(shares)) = (
@@ -225,7 +273,11 @@ impl Reports {
             return;
         };
         let prices = get(ReportKind::Prices);
-        let report = compute(&Inputs {
+        let rate = self.rate_for(symbol);
+        let rates = rate
+            .as_ref()
+            .and_then(|(currency, _)| self.get(&(currency.clone(), ReportKind::ExchangeRate)));
+        let inputs = Inputs {
             income: &income.report,
             balance: &balance.report,
             cash_flow: &cash_flow.report,
@@ -233,9 +285,19 @@ impl Reports {
             shares: &shares.report,
             splits: self.splits(symbol),
             prices: prices.map(|l| &l.report),
-        });
+            rates: rates.map(|l| &l.report),
+        };
+        let report = compute(&inputs);
         let fetched = prices.map_or(income.fetched, |p| p.fetched.min(income.fetched));
-        let complete = prices.is_some();
+        let missing = if prices.is_none() {
+            Some("prices missing")
+        } else if rate.is_some() && rates.is_none() {
+            Some("exchange rate missing")
+        } else if inputs.lacks_listed_share() {
+            Some("US share size unknown")
+        } else {
+            None
+        };
         // The file is only for the user: ratios are always worked out again.
         let _ = self.store.save(symbol, ReportKind::Ratios, &report);
         self.loaded.insert(
@@ -243,7 +305,7 @@ impl Reports {
             Loaded {
                 report,
                 fetched,
-                complete,
+                missing,
             },
         );
     }

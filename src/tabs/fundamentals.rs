@@ -11,7 +11,7 @@ use ratatui::{
 use crate::{
     api::fred::SeriesMeta,
     app::Shared,
-    nav::{Focus, SearchKey, clamp_selection, cycle, item_at, move_selection},
+    nav::{Focus, SearchKey, clamp_selection, cycle, item_at, list_key, move_selection},
     plot::{Data, Plot},
     report::{Period, ReportKind, Table},
     reports::{Fetch, Key},
@@ -57,6 +57,8 @@ pub struct Fundamentals {
     /// but amounts need normalizing.
     other_scaling: Scaling,
     plot_has_ratios: bool,
+    /// Scroll position of the explained terms, while they are shown.
+    pub help: Option<ListState>,
     expanded: HashSet<String>,
     confirming: Option<Deletion>,
 }
@@ -78,6 +80,7 @@ impl Default for Fundamentals {
             },
             other_scaling: Scaling::Raw,
             plot_has_ratios: false,
+            help: None,
             expanded: HashSet::new(),
             confirming: None,
         }
@@ -296,10 +299,12 @@ impl Fundamentals {
             }
             return;
         }
-        if self.comparing && self.plot.on_key(key.code, shared) {
+        if self.comparing && self.help.is_none() && self.plot.on_key(key.code, shared) {
             return;
         }
         match key.code {
+            KeyCode::Char('?') => self.toggle_help(shared),
+            KeyCode::Esc if self.help.is_some() => self.help = None,
             KeyCode::Char('/') => self.focus = Focus::Search,
             KeyCode::Tab => self.focus = cycle(&ORDER, self.focus, 1),
             KeyCode::BackTab => self.focus = cycle(&ORDER, self.focus, -1),
@@ -335,20 +340,39 @@ impl Fundamentals {
 
     fn on_list_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let count = self.rows(symbols).len();
-        match code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                return move_selection(&mut self.list_state, count, -1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                return move_selection(&mut self.list_state, count, 1);
-            }
-            _ => {}
+        let page = usize::from(shared.hits.list.height);
+        if list_key(&mut self.list_state, count, page, code) {
+            return;
         }
         let Some(row) = self.selected_row(symbols) else {
             return;
         };
         let (Row::Symbol(index) | Row::Report(index, _)) = row;
         match (code, row) {
+            (KeyCode::Right | KeyCode::Char('l'), Row::Symbol(_)) => {
+                if !self.is_expanded(&symbols.entries[index].symbol.id) {
+                    self.toggle_expanded(index, symbols, shared);
+                }
+            }
+            (KeyCode::Left | KeyCode::Char('h'), _) => {
+                // From a report too, which then goes back to its symbol.
+                if self.expanded.remove(&symbols.entries[index].symbol.id) {
+                    self.select_symbol(index, symbols);
+                }
+            }
+            (KeyCode::Char('+' | '='), _) => {
+                let companies = symbols.entries.iter().filter(|e| e.symbol.is_equity());
+                self.expanded = companies.map(|e| e.symbol.id.clone()).collect();
+                if self.expanded.is_empty() {
+                    shared.status = "Only company stocks have reports to show".into();
+                }
+                let selected = self.rows(symbols).iter().position(|r| *r == row);
+                self.list_state.select(selected);
+            }
+            (KeyCode::Char('-'), _) => {
+                self.expanded.clear();
+                self.select_symbol(index, symbols);
+            }
             (KeyCode::Enter, Row::Symbol(_)) => self.toggle_expanded(index, symbols, shared),
             (KeyCode::Enter, Row::Report(_, kind)) => {
                 let id = symbols.entries[index].symbol.id.clone();
@@ -379,14 +403,34 @@ impl Fundamentals {
     /// Selects a symbol opened from the search results, and expands it.
     fn open_symbol(&mut self, index: usize, symbols: &Symbols, shared: &mut Shared) {
         self.focus = Focus::List;
-        if !self.expanded.contains(&symbols.entries[index].symbol.id) {
+        self.select_symbol(index, symbols);
+        if self.is_expanded(&symbols.entries[index].symbol.id) {
+            self.reveal_reports(symbols, shared);
+        } else {
             self.toggle_expanded(index, symbols, shared);
         }
-        self.list_state.select(
-            self.rows(symbols)
-                .iter()
-                .position(|row| *row == Row::Symbol(index)),
-        );
+    }
+
+    fn select_symbol(&mut self, index: usize, symbols: &Symbols) {
+        let rows = self.rows(symbols);
+        let position = rows.iter().position(|row| *row == Row::Symbol(index));
+        self.list_state.select(position);
+    }
+
+    /// Scrolls down until the reports of the selected symbol are in view, or
+    /// as many as fit below it.
+    fn reveal_reports(&mut self, symbols: &Symbols, shared: &Shared) {
+        let height = usize::from(shared.hits.list.height);
+        let Some(row) = self.list_state.selected().filter(|_| height > 0) else {
+            return;
+        };
+        if let Some(Row::Symbol(index)) = self.selected_row(symbols)
+            && self.is_expanded(&symbols.entries[index].symbol.id)
+        {
+            let end = row + 1 + ReportKind::LISTED.len();
+            let offset = self.list_state.offset_mut();
+            *offset = (*offset).max(end.saturating_sub(height)).min(row);
+        }
     }
 
     fn toggle_expanded(&mut self, index: usize, symbols: &Symbols, shared: &mut Shared) {
@@ -399,6 +443,7 @@ impl Fundamentals {
         } else if !self.expanded.remove(&symbol.id) {
             self.expanded.insert(symbol.id.clone());
             shared.status = "Enter on a report loads it".into();
+            self.reveal_reports(symbols, shared);
         }
     }
 
@@ -419,6 +464,19 @@ impl Fundamentals {
         } else {
             symbols.fetch_reports(&[key], Fetch::Asked, shared);
         }
+    }
+
+    /// Shows or hides what the terms of the open report mean.
+    fn toggle_help(&mut self, shared: &mut Shared) {
+        if self.help.take().is_some() {
+            return;
+        }
+        if self.open.is_none() {
+            shared.status = "Open a report first, then ? explains its terms".into();
+            return;
+        }
+        self.help = Some(ListState::default());
+        self.focus = Focus::Table; // so that the arrow keys move through them
     }
 
     /// Gets new data for what is on the right.
@@ -500,6 +558,7 @@ impl Fundamentals {
                 return;
             }
             self.open = None;
+            self.help = None;
             self.comparing = false;
             if self.focus == Focus::Table {
                 self.focus = Focus::List;
@@ -511,6 +570,8 @@ impl Fundamentals {
         let hits = &shared.hits;
         if let Some(action) = hits.button_at(pos) {
             self.plot.apply(action, shared);
+        } else if hits.help.contains(pos) {
+            self.toggle_help(shared);
         } else if hits.search.contains(pos) {
             self.focus = Focus::Search;
         } else if hits.results.contains(pos) {
@@ -583,5 +644,11 @@ impl Fundamentals {
         self.close(|id| !listed.contains(id));
         let count = self.rows(symbols).len();
         clamp_selection(&mut self.list_state, count);
+    }
+
+    /// Goes to the symbols of a list that was just loaded.
+    pub fn on_list_loaded(&mut self) {
+        self.focus = Focus::List;
+        self.list_state = ListState::default().with_selected(Some(0));
     }
 }

@@ -19,7 +19,7 @@ use crate::{
     series::{Applied, Point, Range, date_to_x, nearest, scale, x_to_date},
 };
 
-const PALETTE: [Color; 8] = [
+const PALETTE: [Color; 12] = [
     Color::LightCyan,
     Color::LightYellow,
     Color::LightMagenta,
@@ -28,6 +28,10 @@ const PALETTE: [Color; 8] = [
     Color::LightBlue,
     Color::White,
     Color::Rgb(255, 165, 0),
+    Color::Rgb(0, 170, 140),
+    Color::Rgb(150, 110, 230),
+    Color::Rgb(190, 135, 90),
+    Color::Rgb(130, 150, 170),
 ];
 const MIN_CHART_HEIGHT: u16 = 7;
 

@@ -46,6 +46,21 @@ pub fn format_compact(value: f64) -> String {
     format!("{:.2}{suffix}", value / divisor)
 }
 
+/// Breaks text into lines of at most `width` characters, between words.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.into()),
+        }
+    }
+    lines
+}
+
 /// Turns an API field name into a label: "totalRevenue" and "total_revenue"
 /// both become "Total revenue".
 pub fn humanize(field: &str) -> String {
@@ -93,6 +108,13 @@ mod tests {
         assert_eq!(format_tick(5000.0, 5000.0, 25000.0), "5K");
         assert_eq!(format_tick(12500.0, 500.0, 12500.0), "12.5K");
         assert_eq!(format_tick(4.5, 0.5, 5.0), "4.5");
+    }
+
+    #[test]
+    fn wrapping_between_words() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("a longword b", 4), ["a", "longword", "b"]);
+        assert!(wrap("", 4).is_empty());
     }
 
     #[test]

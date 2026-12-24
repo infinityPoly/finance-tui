@@ -25,27 +25,32 @@ struct Test {
     fred: Receiver<Request>,
     sec: Receiver<api::Request>,
     tiingo: Receiver<api::Request>,
+    rates: Receiver<api::Request>,
 }
 
 fn setup(session: Option<Session>, reports_dir: &Path) -> Test {
     let (fred_tx, fred) = channel();
     let (sec_tx, sec) = channel();
     let (tiingo_tx, tiingo) = channel();
+    let (rates_tx, rates) = channel();
     let app = App::new(Setup {
         fred: fred_tx,
         stocks: Senders {
             sec: Some(sec_tx),
             tiingo: Some(tiingo_tx),
+            fred: Some(rates_tx),
         },
         today: chrono::Local::now().date_naive(),
         session,
         reports_dir: reports_dir.into(),
+        lists_path: Some(reports_dir.join("lists.json")),
     });
     Test {
         app,
         fred,
         sec,
         tiingo,
+        rates,
     }
 }
 
@@ -70,6 +75,7 @@ fn yearly(values: &[f64]) -> Vec<Point> {
 /// An app on the FRED tab with loaded yearly series: (id, units, values).
 fn fred_with(series: &[(&str, &str, &[f64])]) -> Test {
     let mut t = setup(None, Path::new("unused"));
+    t.app.open_tab(Tab::Fred);
     t.app.shared.today = "2024-06-01".parse().unwrap();
     for (id, units, values) in series {
         t.app.fred.add(meta(id, units), true, &mut t.app.shared);
@@ -170,6 +176,7 @@ fn answer_all(
             let requests = match source {
                 Source::Sec => &t.sec,
                 Source::Tiingo => &t.tiingo,
+                Source::Fred => &t.rates,
             };
             let Ok(request) = requests.try_recv() else {
                 continue;
@@ -443,12 +450,12 @@ fn every_tab_draws_at_any_size() {
 #[test]
 fn switching_tabs() {
     let mut t = fred_with(&[]);
-    press(&mut t.app, KeyCode::F(2)); // works while typing too
+    press(&mut t.app, KeyCode::F(3)); // works while typing too
     assert_eq!(t.app.tab, Tab::Stocks);
     press(&mut t.app, KeyCode::Esc);
     press(&mut t.app, KeyCode::Char(']'));
     assert_eq!(t.app.tab, Tab::Fundamentals);
-    click(&mut t.app, "F1 FRED");
+    click(&mut t.app, "F2 FRED");
     assert_eq!(t.app.tab, Tab::Fred);
 }
 
@@ -461,11 +468,249 @@ fn without_a_key_the_new_tabs_only_explain() {
         today: "2024-06-01".parse().unwrap(),
         session: None,
         reports_dir: "unused".into(),
+        lists_path: None,
     });
     for tab in [Tab::Stocks, Tab::Fundamentals] {
         app.open_tab(tab);
         let text = render(&mut app, 120, 30);
         assert!(text.contains("TIINGO_KEY"), "{text}");
+    }
+}
+
+mod lists_tab {
+    use super::*;
+
+    fn ids(t: &Test) -> Vec<String> {
+        let series = t.app.fred.plot.series.iter();
+        series.map(|p| p.meta.id.clone()).collect()
+    }
+
+    /// Selects a list by its name.
+    fn select(t: &mut Test, name: &str) {
+        t.app.open_tab(Tab::Lists);
+        let lists = t.app.lists.library.all();
+        let index = lists.iter().position(|l| l.name == name);
+        t.app.lists.list_state.select(Some(index.expect(name)));
+    }
+
+    #[test]
+    fn it_opens_first_and_shows_what_is_in_a_list() {
+        let mut t = setup(None, Path::new("unused"));
+        assert_eq!(t.app.tab, Tab::Lists);
+        let text = render(&mut t.app, 140, 40);
+        for part in ["Vanguard sector ETFs", "How fast prices rise", "CPIAUCSL"] {
+            assert!(text.contains(part), "{part} {text}");
+        }
+        // The contents scroll on a small screen.
+        assert!(!render(&mut t.app, 80, 24).contains("MICH"));
+        press(&mut t.app, KeyCode::Tab);
+        press(&mut t.app, KeyCode::End);
+        assert!(render(&mut t.app, 80, 24).contains("MICH"));
+        press(&mut t.app, KeyCode::Tab);
+        press(&mut t.app, KeyCode::Down);
+        assert!(render(&mut t.app, 140, 40).contains("GDPNow"));
+        assert!(t.fred.try_recv().is_err(), "nothing is loaded unasked");
+    }
+
+    #[test]
+    fn loading_replaces_only_what_is_saved_in_a_list() {
+        let mut t = fred_with(&[A, B]);
+        select(&mut t, "Bonds");
+        press(&mut t.app, KeyCode::Enter);
+        let text = render(&mut t.app, 80, 24);
+        assert!(text.contains("Replace the unsaved 2 series"), "{text}");
+        assert!(text.contains("other = no"), "{text}");
+        press(&mut t.app, KeyCode::Esc);
+        assert_eq!(ids(&t), ["AAA", "BBB"]);
+
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Char('y'));
+        assert_eq!(t.app.tab, Tab::Fred);
+        assert_eq!(t.app.fred.plot.series.len(), 15);
+        let visible = t.app.fred.plot.series.iter().filter(|p| p.visible).count();
+        assert_eq!(visible, 3);
+        assert!(render(&mut t.app, 120, 30).contains("List: Bonds"));
+
+        // Now there is nothing to lose, so it does not ask.
+        select(&mut t, "GDP components");
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(ids(&t)[0], "GDP");
+        select(&mut t, "GDP indicators");
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(t.app.fred.plot.series.len(), 15 + 12 - 1); // both have GDP
+        assert!(render(&mut t.app, 120, 30).contains("List: GDP components (changed)"));
+    }
+
+    #[test]
+    fn loading_keeps_data_that_is_there() {
+        let mut t = fred_with(&[("DGS2", "Percent", &[1.0, 2.0])]);
+        while t.fred.try_recv().is_ok() {}
+        select(&mut t, "Bonds");
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Char('y'));
+        assert_eq!(t.app.fred.plot.get("DGS2").unwrap().points().len(), 2);
+        assert_eq!(t.fred.try_iter().count(), 14);
+    }
+
+    #[test]
+    fn a_list_is_overwritten_and_restored() {
+        let dir = TempDir::new("overwrite");
+        let mut t = setup(None, &dir.0);
+        select(&mut t, "Bonds");
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Char('d')); // removes DGS2
+        press(&mut t.app, KeyCode::Char('S'));
+        let text = render(&mut t.app, 80, 24);
+        assert!(
+            text.contains("Overwrites this list: 15 series -> 14 series"),
+            "{text}"
+        );
+        press(&mut t.app, KeyCode::Tab);
+        t.app
+            .on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        type_text(&mut t.app, "My quick Slist?");
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(t.app.shared.status, "Saved \"Bonds\" with 14 series");
+        assert!(!t.app.quit);
+
+        // It is there after a restart, and what was loaded is known.
+        let mut t = setup(Some(t.app.session()), &dir.0);
+        select(&mut t, "Bonds");
+        let text = render(&mut t.app, 140, 40);
+        assert!(text.contains("My quick Slist?"), "{text}");
+        assert!(text.contains("● Bonds  FRED, yours, loaded"), "{text}");
+        press(&mut t.app, KeyCode::Char('d'));
+        press(&mut t.app, KeyCode::Char('y'));
+        assert_eq!(t.app.lists.selected().unwrap().items().len(), 15);
+        press(&mut t.app, KeyCode::Char('d'));
+        assert!(t.app.shared.status.contains("cannot be deleted"));
+    }
+
+    #[test]
+    fn new_lists_need_a_free_name() {
+        let dir = TempDir::new("names");
+        let mut t = setup(None, &dir.0);
+        select(&mut t, "Inflation");
+        press(&mut t.app, KeyCode::Char('S'));
+        assert!(t.app.shared.status.contains("nothing in FRED"));
+        t.app.fred.add(meta("AAA", "%"), true, &mut t.app.shared);
+        press(&mut t.app, KeyCode::Char('S'));
+        press(&mut t.app, KeyCode::Enter); // without a name
+        assert!(render(&mut t.app, 60, 17).contains("Type a name"));
+        type_text(&mut t.app, "vanguard sector etfs");
+        press(&mut t.app, KeyCode::Enter);
+        assert!(render(&mut t.app, 80, 24).contains("is a list for Stocks"));
+        let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        t.app.on_key(clear);
+        type_text(&mut t.app, "bonds");
+        assert!(render(&mut t.app, 80, 24).contains("Replaces ANOTHER list"));
+        type_text(&mut t.app, " of mine");
+        press(&mut t.app, KeyCode::Enter);
+        assert!(t.app.lists.form.is_none());
+        assert_eq!(t.app.lists.selected().unwrap().name, "bonds of mine");
+        press(&mut t.app, KeyCode::Char('d'));
+        press(&mut t.app, KeyCode::Char('n'));
+        assert!(t.app.lists.library.find("bonds of mine").is_some());
+        press(&mut t.app, KeyCode::Char('d'));
+        press(&mut t.app, KeyCode::Char('y'));
+        assert!(t.app.lists.library.find("bonds of mine").is_none());
+        // The series are in no list any more, so replacing them asks again.
+        press(&mut t.app, KeyCode::Up);
+        select(&mut t, "Bonds");
+        press(&mut t.app, KeyCode::Enter);
+        assert!(t.app.lists.is_asking());
+    }
+
+    #[test]
+    fn etfs_go_to_the_stocks_tab() {
+        let dir = TempDir::new("etfs");
+        let mut t = symbols_open(Tab::Stocks, &dir.0);
+        press(&mut t.app, KeyCode::Enter); // plot IBM
+        select(&mut t, "Vanguard sector ETFs");
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Char('y'));
+        assert_eq!(t.app.tab, Tab::Stocks);
+        let asked = answer_all(&mut t, company);
+        assert_eq!(
+            asked.iter().filter(|(id, _)| id.starts_with('V')).count(),
+            11
+        );
+        assert_eq!(t.app.stocks.plot.series.len(), 11);
+        let text = render(&mut t.app, 140, 40);
+        assert!(
+            text.contains("VOX 42.00") && !text.contains("★ ● IBM"),
+            "{text}"
+        );
+        assert!(text.contains("Indexed"), "{text}");
+        assert_eq!(t.app.symbols.saved().len(), 11);
+
+        // Loading it again takes no requests.
+        select(&mut t, "Vanguard sector ETFs");
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(answer_all(&mut t, company), []);
+        assert!(matches!(t.app.stocks.plot.series[0].data, Data::Ready(_)));
+        // Saving from Fundamentals saves the symbols.
+        t.app.open_tab(Tab::Fundamentals);
+        press(&mut t.app, KeyCode::Char('d'));
+        press(&mut t.app, KeyCode::Char('S'));
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(
+            t.app.shared.status,
+            "Saved \"Vanguard sector ETFs\" with 10 symbols"
+        );
+    }
+
+    #[test]
+    fn clearing_asks_only_about_what_is_not_saved() {
+        let dir = TempDir::new("clear");
+        let mut t = fred_with(&[A, B]);
+        press(&mut t.app, KeyCode::Char('D')); // just text in the search box
+        assert_eq!(t.app.fred.search.query, "D");
+        press(&mut t.app, KeyCode::Esc);
+        press(&mut t.app, KeyCode::Char('D'));
+        let text = render(&mut t.app, 80, 24);
+        assert!(
+            text.contains("Clear the unsaved 2 series from FRED?"),
+            "{text}"
+        );
+        press(&mut t.app, KeyCode::Char('n'));
+        assert_eq!(ids(&t).len(), 2);
+        press(&mut t.app, KeyCode::Char('D'));
+        press(&mut t.app, KeyCode::Char('y'));
+        assert!(ids(&t).is_empty());
+
+        select(&mut t, "Bonds");
+        press(&mut t.app, KeyCode::Char('D')); // means nothing here
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Char('D'));
+        assert!(ids(&t).is_empty() && !t.app.lists.is_asking());
+        assert!(!render(&mut t.app, 120, 30).contains("List: Bonds"));
+
+        // Symbols go from both tabs, with what was open, but not their files.
+        let mut t = symbols_open(Tab::Stocks, &dir.0);
+        press(&mut t.app, KeyCode::Enter);
+        answer_all(&mut t, company);
+        t.app.open_tab(Tab::Fundamentals);
+        t.app.fundamentals.open = Some(("IBM".into(), ReportKind::Dividends));
+        t.app.fundamentals.focus = Focus::List;
+        press(&mut t.app, KeyCode::Char('D'));
+        press(&mut t.app, KeyCode::Char('y'));
+        assert!(t.app.symbols.entries.is_empty() && t.app.fundamentals.open.is_none());
+        assert!(t.app.stocks.plot.series.is_empty());
+        render(&mut t.app, 80, 24);
+        assert!(dir.0.join("IBM/prices.csv").exists());
+    }
+
+    #[test]
+    fn a_second_click_loads() {
+        let mut t = setup(None, Path::new("unused"));
+        click(&mut t.app, "GDP components  FRED");
+        assert_eq!(t.app.tab, Tab::Lists);
+        click(&mut t.app, "● GPDI");
+        assert_eq!(t.app.lists.item_state.selected(), Some(2));
+        click(&mut t.app, "GDP components  FRED");
+        assert_eq!(t.app.tab, Tab::Fred);
+        assert_eq!(ids(&t).len(), 15);
     }
 }
 
@@ -494,6 +739,7 @@ mod stocks_tab {
         // After a restart they come from the file.
         press(&mut t.app, KeyCode::Char('w'));
         let mut t = setup(Some(t.app.session()), &dir.0);
+        t.app.open_tab(Tab::Stocks);
         assert!(matches!(data(&t), Data::Ready(points) if points.len() == 3));
         assert_eq!(answer_all(&mut t, company), []);
         press(&mut t.app, KeyCode::Char('r')); // unless asked for new ones
@@ -553,7 +799,8 @@ mod stocks_tab {
         press(&mut t.app, KeyCode::Enter); // plot IBM
         press(&mut t.app, KeyCode::Char('w')); // save IBM, but not QQQ
         let mut t = setup(Some(t.app.session()), Path::new("unused"));
-        assert_eq!(t.app.tab, Tab::Stocks);
+        assert_eq!(t.app.tab, Tab::Lists); // always first
+        t.app.open_tab(Tab::Stocks);
         assert_eq!(t.app.symbols.saved(), [symbol("IBM", "Equity")]);
         // Plotted stocks are kept up to date without asking.
         let offline = |_: &str, _| failure("no connection", false);
@@ -565,14 +812,14 @@ mod stocks_tab {
         let dir = TempDir::new("remove");
         let mut t = symbols_open(Tab::Stocks, &dir.0);
         press(&mut t.app, KeyCode::Enter);
-        press(&mut t.app, KeyCode::F(3));
+        press(&mut t.app, KeyCode::F(4));
         press(&mut t.app, KeyCode::Esc);
         press(&mut t.app, KeyCode::Tab);
         press(&mut t.app, KeyCode::Down);
         press(&mut t.app, KeyCode::Down);
         press(&mut t.app, KeyCode::Char('d'));
         assert_eq!(t.app.symbols.entries.len(), 1);
-        press(&mut t.app, KeyCode::F(2));
+        press(&mut t.app, KeyCode::F(3));
         assert!(t.app.stocks.plot.series.is_empty());
         assert_eq!(t.app.stocks.list_state.selected(), Some(0));
     }
@@ -698,6 +945,140 @@ mod fundamentals_tab {
     }
 
     #[test]
+    fn the_terms_on_display_are_explained() {
+        let dir = TempDir::new("terms");
+        let mut t = symbols_open(Tab::Fundamentals, &dir.0);
+        press(&mut t.app, KeyCode::Char('?'));
+        assert!(t.app.shared.status.contains("Open a report first"));
+        open_report(&mut t);
+        answer_all(&mut t, company);
+        press(&mut t.app, KeyCode::Char('?'));
+        let text = render(&mut t.app, 120, 40);
+        assert!(text.contains("Income statement explained"), "{text}");
+        assert!(text.contains("All sales, before any costs"), "{text}");
+        assert!(
+            !text.contains("67.00B") && !text.contains("Goodwill"),
+            "{text}"
+        );
+
+        // The selection is the same as in the table.
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Esc);
+        assert!(render(&mut t.app, 120, 40).contains("Net income  100"));
+        assert_eq!(t.app.fundamentals.focus, Focus::Table);
+
+        click(&mut t.app, "[?]");
+        assert!(render(&mut t.app, 120, 40).contains("explained"));
+        press(&mut t.app, KeyCode::Up);
+        click(&mut t.app, "[x]");
+        assert!(render(&mut t.app, 120, 40).contains("67.00B"));
+
+        // All ratios can be reached on a small screen, also when comparing.
+        t.app.fundamentals.compared = vec!["IBM".into()];
+        open(&mut t, ReportKind::Ratios);
+        answer_all(&mut t, company);
+        press(&mut t.app, KeyCode::Char('c'));
+        press(&mut t.app, KeyCode::Char('?'));
+        assert!(!render(&mut t.app, 60, 17).contains("P/E ratio"));
+        for field in t.app.fundamentals.fields(&t.app.symbols) {
+            let term = ui::format::humanize(&field);
+            let text = render(&mut t.app, 60, 17);
+            assert!(text.contains(&term), "{term} {text}");
+            press(&mut t.app, KeyCode::Down);
+        }
+        // In the search box it is just a character.
+        press(&mut t.app, KeyCode::Char('/'));
+        press(&mut t.app, KeyCode::Char('?'));
+        assert!(t.app.symbols.search.query.ends_with('?'));
+    }
+
+    #[test]
+    fn hints_fit_a_small_terminal() {
+        let mut app = setup(None, Path::new("unused")).app;
+        for (tab, end) in [
+            (Tab::Lists, "F1-F4"),
+            (Tab::Fred, "e csv"),
+            (Tab::Stocks, "v view"),
+        ] {
+            app.open_tab(tab);
+            app.fred.focus = Focus::List;
+            app.stocks.focus = Focus::List;
+            let text = render(&mut app, 80, 24);
+            assert!(text.trim_end().ends_with(end), "{text}");
+        }
+        let mut tab = crate::tabs::fundamentals::Fundamentals::default();
+        for comparing in [false, true] {
+            tab.comparing = comparing;
+            for focus in [Focus::Search, Focus::Results, Focus::List, Focus::Table] {
+                tab.focus = focus;
+                let hint = ui::fundamentals::hints(&tab);
+                assert!(hint.chars().count() <= 80, "{hint}");
+            }
+        }
+    }
+
+    #[test]
+    fn symbols_and_reports_scroll_and_fold() {
+        let mut t = symbols_open(Tab::Fundamentals, Path::new("unused"));
+        for i in 0..20 {
+            t.app.symbols.entries.push(crate::symbols::Entry {
+                symbol: symbol(&format!("CO{i:02}"), "Equity"),
+                saved: true,
+            });
+        }
+        let selected = |t: &Test| t.app.fundamentals.selected_id(&t.app.symbols).unwrap();
+        let count = |t: &Test| t.app.fundamentals.rows(&t.app.symbols).len();
+        let reports = ReportKind::LISTED.len();
+
+        press(&mut t.app, KeyCode::Left);
+        assert_eq!(count(&t), 22);
+        let text = render(&mut t.app, 80, 24);
+        assert!(text.contains("CO00") && !text.contains("CO19"), "{text}");
+        assert!(text.contains('█'), "no scrollbar in {text}");
+        for _ in 0..30 {
+            press(&mut t.app, KeyCode::Down);
+            render(&mut t.app, 80, 24);
+        }
+        assert!(selected(&t).starts_with("CO19"));
+        assert!(render(&mut t.app, 80, 24).contains("CO19"));
+
+        // Opening the last one brings its reports into view.
+        press(&mut t.app, KeyCode::Right);
+        press(&mut t.app, KeyCode::Right); // open already
+        assert_eq!(count(&t), 22 + reports);
+        let text = render(&mut t.app, 80, 40);
+        assert!(text.contains("CO19") && text.contains("Ratios"), "{text}");
+        press(&mut t.app, KeyCode::End);
+        assert!(selected(&t).starts_with("CO19 Report"));
+        press(&mut t.app, KeyCode::Left); // from a report
+        assert_eq!(count(&t), 22);
+        assert_eq!(selected(&t), "CO19 Symbol(21)");
+
+        // All but the fund.
+        press(&mut t.app, KeyCode::Char('+'));
+        assert_eq!(count(&t), 22 + 21 * reports);
+        assert_eq!(selected(&t), "CO19 Symbol(21)");
+        render(&mut t.app, 80, 24);
+        press(&mut t.app, KeyCode::PageUp);
+        assert!(selected(&t).starts_with("CO18"));
+        press(&mut t.app, KeyCode::Char('-'));
+        assert_eq!(selected(&t), "CO18 Symbol(20)");
+        // The list is full again, not scrolled past its end.
+        let text = render(&mut t.app, 80, 24);
+        assert!(text.contains("CO19") && text.contains("CO14"), "{text}");
+        press(&mut t.app, KeyCode::Home);
+        assert!(selected(&t).starts_with("QQQ"));
+
+        // The wheel does the same.
+        render(&mut t.app, 80, 24);
+        let list = t.app.shared.hits.list;
+        for _ in 0..21 {
+            mouse(&mut t.app, MouseEventKind::ScrollDown, list.x, list.y);
+        }
+        assert!(render(&mut t.app, 80, 24).contains("CO19"));
+    }
+
+    #[test]
     fn funds_have_no_reports() {
         let mut t = symbols_open(Tab::Fundamentals, Path::new("unused"));
         press(&mut t.app, KeyCode::Up);
@@ -766,6 +1147,61 @@ mod fundamentals_tab {
         open(&mut t, ReportKind::Ratios);
         assert_eq!(answer_all(&mut t, company), []);
         assert!(render(&mut t.app, 140, 60).contains(price_to_earnings));
+    }
+
+    /// The made-up company, but reporting in Danish kroner. A dollar costs 7.
+    fn danish(symbol: &str, source: Source) -> Result<NewReports, Failure> {
+        if source == Source::Fred {
+            assert_eq!(symbol, "DKK");
+            let rate = sheet("date,perDollar", &["2025-12-31,7"]);
+            return Ok(vec![(ReportKind::ExchangeRate, rate)]);
+        }
+        let mut reports = company(symbol, source)?;
+        for (kind, report) in &mut reports {
+            let (column, value) = match kind {
+                ReportKind::IncomeStatement => ("reportedCurrency", "DKK"),
+                ReportKind::Eps => (crate::report::PER_LISTED_SHARE, "1"),
+                _ => continue,
+            };
+            for table in &mut report.tables {
+                table.columns.push(column.into());
+                table.rows.iter_mut().for_each(|row| row.push(value.into()));
+            }
+        }
+        Ok(reports)
+    }
+
+    #[test]
+    fn foreign_companies_need_an_exchange_rate() {
+        let dir = TempDir::new("foreign");
+        let price_to_earnings = "P/E ratio                                    140 "; // 7 x 80 / 4
+        let mut t = symbols_open(Tab::Fundamentals, &dir.0);
+        open(&mut t, ReportKind::Ratios);
+        let asked = answer_all(&mut t, |symbol, source| match source {
+            Source::Fred => failure("no connection", false),
+            _ => danish(symbol, source),
+        });
+        let rate = ("DKK".to_string(), Source::Fred);
+        assert_eq!(asked.iter().filter(|a| **a == rate).count(), 1);
+        assert_eq!(asked.len(), 3);
+        let text = render(&mut t.app, 140, 60);
+        assert!(text.contains("exchange rate missing"), "{text}");
+        assert!(!text.contains("P/E ratio"), "{text}");
+
+        open(&mut t, ReportKind::Ratios); // asking again gets only what lacks
+        assert_eq!(answer_all(&mut t, danish), [rate]);
+        let text = render(&mut t.app, 140, 60);
+        assert!(text.contains(price_to_earnings), "{text}");
+        assert!(!text.contains("missing"), "{text}");
+
+        // After a restart, it is there already.
+        let mut t = symbols_open(Tab::Fundamentals, &dir.0);
+        open(&mut t, ReportKind::Ratios);
+        assert_eq!(answer_all(&mut t, danish), []);
+        assert!(render(&mut t.app, 140, 60).contains(price_to_earnings));
+        press(&mut t.app, KeyCode::Char('X'));
+        press(&mut t.app, KeyCode::Char('y'));
+        assert!(!dir.0.join("DKK").exists());
     }
 
     #[test]

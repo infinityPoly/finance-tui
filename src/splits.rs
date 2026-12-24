@@ -6,7 +6,7 @@
 use chrono::NaiveDate;
 
 use crate::{
-    report::{ReportKind, Table, number},
+    report::{CONSTANT_FIELDS, ReportKind, Table, number},
     series::Point,
 };
 
@@ -101,7 +101,7 @@ pub fn adjust_table(kind: ReportKind, table: &Table, splits: &[Split]) -> Table 
 
 fn needs_adjusting(kind: ReportKind, column: &str) -> bool {
     match kind {
-        ReportKind::Eps | ReportKind::Shares => column != "filed",
+        ReportKind::Eps | ReportKind::Shares => !CONSTANT_FIELDS.contains(&column),
         ReportKind::Dividends => column == "amount",
         _ => false,
     }

@@ -11,7 +11,8 @@ use ratatui::{
 use crate::{
     api::fred::{Request, Response, SeriesMeta},
     app::Shared,
-    nav::{Focus, SearchBox, SearchKey, clamp_selection, cycle, item_at, move_selection},
+    lists::{Content, List},
+    nav::{Focus, SearchBox, SearchKey, clamp_selection, cycle, item_at, list_key, move_selection},
     plot::{Data, Plot},
     store::session::{SavedSeries, Session},
     ui::widgets::RESULT_HEIGHT,
@@ -46,9 +47,8 @@ impl Fred {
     }
 
     pub fn restore(&mut self, session: &Session, shared: &mut Shared) {
-        self.plot.selected_range = session.range;
-        self.plot.scaling = session.scaling;
-        self.plot.view = session.view;
+        self.plot
+            .show_as(session.range, session.scaling, session.view);
         for saved in &session.series {
             self.add(saved.meta.clone(), saved.visible, shared);
         }
@@ -62,6 +62,54 @@ impl Fred {
                 visible: p.visible,
             })
             .collect()
+    }
+
+    /// What is plotted, as a list without a name.
+    pub fn as_list(&self) -> List {
+        List {
+            name: String::new(),
+            description: String::new(),
+            range: self.plot.selected_range,
+            scaling: self.plot.scaling,
+            view: self.plot.view,
+            content: Content::Fred(self.saved_series()),
+        }
+    }
+
+    /// Plots the series of a list, instead of the ones there or added to them.
+    pub fn load(&mut self, list: &List, add: bool, shared: &mut Shared) {
+        let Content::Fred(series) = &list.content else {
+            return;
+        };
+        let mut old = Vec::new();
+        if !add {
+            old = std::mem::take(&mut self.plot.series);
+            self.plot.show_as(list.range, list.scaling, list.view);
+            self.list_state.select(None);
+        }
+        for SavedSeries { meta, visible } in series {
+            if self.plot.get(&meta.id).is_some() {
+                continue;
+            }
+            // Do not download again what is there already.
+            let known = old.iter_mut().find(|p| p.meta.id == meta.id);
+            match known.filter(|p| p.data != Data::Failed) {
+                Some(p) => {
+                    let data = std::mem::replace(&mut p.data, Data::Idle);
+                    self.plot.add(meta.clone(), *visible, data);
+                }
+                None => self.add(meta.clone(), *visible, shared),
+            }
+        }
+        self.focus = Focus::List;
+        if self.list_state.selected().is_none() {
+            self.list_state.select(Some(0));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.plot.series.clear();
+        self.list_state = ListState::default();
     }
 
     /// Identifies the selected row, so its text can scroll.
@@ -155,11 +203,16 @@ impl Fred {
             KeyCode::Char('/') => self.focus = Focus::Search,
             KeyCode::Tab => self.focus = cycle(&ORDER, self.focus, 1),
             KeyCode::BackTab => self.focus = cycle(&ORDER, self.focus, -1),
-            KeyCode::Up | KeyCode::Char('k') => self.move_selection(self.focus, -1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(self.focus, 1),
             KeyCode::Enter => self.activate(shared),
             KeyCode::Char('d') if self.focus == Focus::List => self.remove_selected(shared),
-            _ => {}
+            code if self.focus == Focus::Results => {
+                let page = usize::from(shared.hits.results.height / RESULT_HEIGHT);
+                list_key(&mut self.results_state, self.results.len(), page, code);
+            }
+            code => {
+                let page = usize::from(shared.hits.list.height);
+                list_key(&mut self.list_state, self.plot.series.len(), page, code);
+            }
         }
     }
 
