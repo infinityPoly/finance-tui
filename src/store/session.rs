@@ -33,6 +33,9 @@ pub struct Session {
     pub compared: Vec<String>,
     #[serde(default)]
     pub lists: LoadedLists,
+    /// Investment firms kept in the 13F tab.
+    #[serde(default)]
+    pub firms: Vec<Symbol>,
 }
 
 /// Names of the lists that were last loaded into each tab, or saved from it.
@@ -40,6 +43,10 @@ pub struct Session {
 pub struct LoadedLists {
     fred: Option<String>,
     stocks: Option<String>,
+    #[serde(default)]
+    etfs: Option<String>,
+    #[serde(default)]
+    firms: Option<String>,
 }
 
 impl LoadedLists {
@@ -49,6 +56,8 @@ impl LoadedLists {
         match kind {
             Kind::Fred => self.fred.as_deref(),
             Kind::Stocks => self.stocks.as_deref(),
+            Kind::Etfs => self.etfs.as_deref(),
+            Kind::Firms => self.firms.as_deref(),
         }
     }
 
@@ -57,6 +66,8 @@ impl LoadedLists {
         match kind {
             Kind::Fred => self.fred = name,
             Kind::Stocks => self.stocks = name,
+            Kind::Etfs => self.etfs = name,
+            Kind::Firms => self.firms = name,
         }
     }
 }
@@ -130,7 +141,10 @@ mod tests {
             lists: LoadedLists {
                 fred: Some("Bonds".into()),
                 stocks: None,
+                etfs: None,
+                firms: None,
             },
+            firms: Vec::new(),
         };
         save(&path, &session).unwrap();
         assert_eq!(load(&path).unwrap(), Some(session));

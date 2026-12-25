@@ -112,9 +112,7 @@ fn read_table(path: &Path) -> Result<Table> {
 /// Deletes only the files this app writes, then the folder if that empties it.
 fn delete_reports_in(dir: &Path) -> Result<usize> {
     let mut count = 0;
-    let kinds = ReportKind::LISTED
-        .iter()
-        .chain([&ReportKind::Prices, &ReportKind::ExchangeRate]);
+    let kinds = ReportKind::LISTED.iter().chain(&ReportKind::OTHERS);
     let files = kinds.flat_map(|kind| kind.files());
     for file in files.chain(&OLD_FILES) {
         match fs::remove_file(dir.join(file)) {

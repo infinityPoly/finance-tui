@@ -20,7 +20,7 @@ use crate::{app::Shared, nav::Focus, plot::Data, tabs::fred::Fred};
 pub fn hints(fred: &Fred) -> &'static str {
     match fred.focus {
         Focus::Search => {
-            "Enter search · Esc leave search · Ctrl+U clear · F1-F4 tabs · Ctrl+C quit"
+            "Enter search · Esc leave search · Ctrl+U clear · F1-F6 tabs · Ctrl+C quit"
         }
         Focus::Results => {
             "q quit · / search · Enter add · Tab panel · 1-5 range · v view · s scale · e csv"
@@ -46,7 +46,7 @@ pub fn draw(
         frame,
         shared,
         search,
-        " Search FRED ",
+        " Search FRED (* = any text) ",
         &fred.search.query,
         fred.focus == Focus::Search,
     );

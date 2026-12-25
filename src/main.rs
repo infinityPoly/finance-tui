@@ -9,8 +9,11 @@
 // `app.rs`, and `mod api;` is the folder `api` with its `mod.rs`.
 mod api;
 mod app;
+mod funds;
+mod holdings;
 mod lists;
 mod nav;
+mod pattern;
 mod plot;
 mod ratios;
 mod report;
@@ -85,20 +88,32 @@ fn main() -> Result<()> {
 
     let (rates, rate_responses) = fred::spawn_rates(fred_key.clone());
     let (fred_requests, fred_responses) = fred::spawn(fred_key);
-    let (sec, sec_responses) = key("SEC_CONTACT").map(sec::spawn).unzip();
-    let (tiingo, tiingo_responses) = key("TIINGO_KEY").map(tiingo::spawn).unzip();
-    let stock_responses = [sec_responses, tiingo_responses, Some(rate_responses)];
-    let responses = Responses {
-        fred: fred_responses,
-        stocks: stock_responses.into_iter().flatten().collect(),
+    let mut senders = Senders {
+        fred: Some(rates),
+        ..Senders::default()
     };
+    let mut responses = Responses {
+        fred: fred_responses,
+        stocks: vec![rate_responses],
+    };
+    if let Some(contact) = key("SEC_CONTACT") {
+        let [reports, etfs, firms, names] = sec::spawn(contact);
+        senders.sec = Some(reports.0);
+        senders.etfs = Some(etfs.0);
+        senders.firms = Some(firms.0);
+        senders.names = Some(names.0);
+        responses
+            .stocks
+            .extend([reports.1, etfs.1, firms.1, names.1]);
+    }
+    if let Some(key) = key("TIINGO_KEY") {
+        let (requests, answers) = tiingo::spawn(key);
+        senders.tiingo = Some(requests);
+        responses.stocks.push(answers);
+    }
     let mut app = App::new(Setup {
         fred: fred_requests,
-        stocks: Senders {
-            sec,
-            tiingo,
-            fred: Some(rates),
-        },
+        stocks: senders,
         today: chrono::Local::now().date_naive(),
         session,
         reports_dir: "fundamentals".into(),

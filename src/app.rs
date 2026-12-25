@@ -17,13 +17,15 @@ use ratatui::{
 };
 
 use crate::{
-    api::{Response, fred},
-    lists::{Kind, List},
+    api::{Response, Source, fred},
+    lists::{Content, Kind, List},
     nav::Focus,
     plot::Action,
     store::{reports::ReportStore, session::Session},
     symbols::{Senders, Symbols},
     tabs::{
+        etfs::{Etfs, Page},
+        firms::Firms,
         fred::Fred,
         fundamentals::Fundamentals,
         lists::{Current, Lists, Wanted},
@@ -38,11 +40,21 @@ pub enum Tab {
     Fred,
     Stocks,
     Fundamentals,
+    Etfs,
+    /// Investment firms and their 13F reports.
+    Firms,
 }
 
 impl Tab {
-    /// All tabs, in the order of the tab bar and of F1 to F4.
-    pub const ALL: [Tab; 4] = [Tab::Lists, Tab::Fred, Tab::Stocks, Tab::Fundamentals];
+    /// All tabs, in the order of the tab bar and of F1 to F6.
+    pub const ALL: [Tab; 6] = [
+        Tab::Lists,
+        Tab::Fred,
+        Tab::Stocks,
+        Tab::Fundamentals,
+        Tab::Etfs,
+        Tab::Firms,
+    ];
 
     /// The name in the tab bar.
     pub fn label(self) -> &'static str {
@@ -51,6 +63,8 @@ impl Tab {
             Tab::Fred => "FRED",
             Tab::Stocks => "Stocks",
             Tab::Fundamentals => "Fundamentals",
+            Tab::Etfs => "ETFs",
+            Tab::Firms => "13F",
         }
     }
 
@@ -86,6 +100,8 @@ pub struct Hits {
     pub help: Rect,
     pub plot: Rect,
     pub buttons: Vec<(Rect, Action)>,
+    /// The pages of a fund.
+    pub pages: Vec<(Rect, Page)>,
 }
 
 impl Hits {
@@ -118,6 +134,8 @@ pub struct App {
     pub symbols: Symbols,
     pub stocks: Stocks,
     pub fundamentals: Fundamentals,
+    pub etfs: Etfs,
+    pub firms: Firms,
     pub quit: bool,
 }
 
@@ -155,6 +173,8 @@ impl App {
             symbols: Symbols::new(setup.stocks, ReportStore::new(setup.reports_dir)),
             stocks: Stocks::default(),
             fundamentals: Fundamentals::default(),
+            etfs: Etfs::default(),
+            firms: Firms::default(),
             quit: false,
         };
         if let Some(session) = setup.session {
@@ -162,6 +182,8 @@ impl App {
             app.lists.loaded = session.lists;
             app.symbols.restore(session.symbols);
             app.fundamentals.restore(session.compared, &app.symbols);
+            app.etfs.restore(&app.symbols);
+            app.firms.restore(session.firms);
             if let Some(stocks) = session.stocks {
                 app.stocks.restore(stocks, &app.symbols);
             }
@@ -183,14 +205,17 @@ impl App {
             stocks: Some(self.stocks.session(&self.symbols)),
             compared: self.fundamentals.compared_and_saved(&self.symbols),
             lists: self.lists.loaded.clone(),
+            firms: self.firms.saved(),
         }
     }
 
-    /// What FRED and Stocks hold right now.
+    /// What the tabs hold right now.
     pub fn current(&self) -> Current {
         Current {
             fred: self.fred.as_list(),
             stocks: self.stocks.as_list(&self.symbols),
+            etfs: self.etfs.as_list(&self.symbols),
+            firms: self.firms.as_list(),
         }
     }
 
@@ -198,6 +223,8 @@ impl App {
     pub fn kind(&self) -> Option<Kind> {
         match self.tab {
             Tab::Lists => None,
+            Tab::Etfs => Some(Kind::Etfs),
+            Tab::Firms => Some(Kind::Firms),
             Tab::Fred => Some(Kind::Fred),
             Tab::Stocks | Tab::Fundamentals => Some(Kind::Stocks),
         }
@@ -214,18 +241,41 @@ impl App {
         }
     }
 
-    /// Removes all series or symbols. Downloaded files stay.
+    /// Clears the open tab, but asks first if that would lose something. In the
+    /// Lists tab there is nothing to clear.
+    fn ask_to_clear(&mut self) {
+        if let Some(kind) = self.kind() {
+            let wanted = self.lists.clear(self.current().of(kind));
+            self.carry_out(wanted);
+        }
+    }
+
+    /// Removes all that a tab holds. Downloaded files stay.
     fn clear(&mut self, kind: Kind) {
         match kind {
             Kind::Fred => self.fred.clear(),
             Kind::Stocks => {
-                self.symbols.load(Vec::new(), false);
-                self.stocks.drop_removed(&self.symbols);
-                self.fundamentals.drop_removed(&self.symbols);
+                self.symbols.load(Vec::new(), |_| true);
+                self.lists.loaded.set(Kind::Etfs, None);
             }
+            Kind::Etfs => {
+                self.etfs.load(Vec::new(), false, &mut self.symbols);
+                if self.symbols.entries.is_empty() {
+                    self.lists.loaded.set(Kind::Stocks, None);
+                }
+            }
+            Kind::Firms => self.firms.load(Vec::new(), false, &mut self.symbols),
         }
+        self.drop_removed();
         self.lists.loaded.set(kind, None);
         self.shared.status = format!("Cleared {}. F1 has lists to load", kind.label());
+    }
+
+    /// Lets the tabs that share the symbols forget those that are gone.
+    fn drop_removed(&mut self) {
+        self.stocks.drop_removed(&self.symbols);
+        self.fundamentals.drop_removed(&self.symbols);
+        self.etfs.drop_removed(&self.symbols);
     }
 
     /// Puts a list in its tab, and goes there.
@@ -233,13 +283,24 @@ impl App {
         let kind = list.kind();
         // Adding to nothing is the same as loading.
         let add = add && !self.current().of(kind).items().is_empty();
-        let tab = match kind {
-            Kind::Fred => {
+        let tab = match &list.content {
+            Content::Etfs(funds) => {
+                self.etfs.load(funds.clone(), add, &mut self.symbols);
+                Tab::Etfs
+            }
+            Content::Firms(firms) => {
+                self.firms.load(firms.clone(), add, &mut self.symbols);
+                Tab::Firms
+            }
+            Content::Fred(_) => {
                 self.fred.load(&list, add, &mut self.shared);
                 Tab::Fred
             }
-            Kind::Stocks => {
+            Content::Stocks(_) => {
                 self.stocks.load(&list, add, &mut self.symbols);
+                if !add {
+                    self.lists.loaded.set(Kind::Etfs, None); // its funds are gone
+                }
                 self.fundamentals.on_list_loaded();
                 Tab::Stocks
             }
@@ -255,8 +316,22 @@ impl App {
     }
 
     /// Opens the form that saves what a tab shows as a list. In the Lists tab,
-    /// the selected list tells which tab.
+    /// the selected list tells which tab. On the right side of ETFs and 13F, it
+    /// is the open holdings.
     fn open_save_form(&mut self) {
+        let holdings = match self.tab {
+            Tab::Etfs if self.etfs.is_showing() => Some(self.etfs.holdings_list(&self.symbols)),
+            Tab::Firms if self.firms.is_showing() => Some(self.firms.holdings_list(&self.symbols)),
+            _ => None,
+        };
+        match holdings {
+            Some(Some(list)) => return self.lists.open_form(list, &mut self.shared),
+            Some(None) => {
+                self.shared.status = "There are no stocks here to save as a list".into();
+                return;
+            }
+            None => {}
+        }
         let kind = self
             .kind()
             .or_else(|| Some(self.lists.selected()?.kind()))
@@ -272,6 +347,17 @@ impl App {
             Tab::Fred => self.fred.focus,
             Tab::Stocks => self.stocks.focus,
             Tab::Fundamentals => self.fundamentals.focus,
+            Tab::Etfs => self.etfs.focus,
+            Tab::Firms => self.firms.focus,
+        }
+    }
+
+    /// Whether letters are text that the user types, and not commands.
+    fn is_typing(&self) -> bool {
+        match self.tab {
+            Tab::Etfs => self.etfs.is_typing(),
+            Tab::Firms => self.firms.is_typing(),
+            _ => self.focus() == Focus::Search,
         }
     }
 
@@ -283,6 +369,8 @@ impl App {
             Tab::Fred => self.fred.selected_id(),
             Tab::Stocks => self.stocks.selected_id(&self.symbols),
             Tab::Fundamentals => self.fundamentals.selected_id(&self.symbols),
+            Tab::Etfs => self.etfs.selected_id(&self.symbols),
+            Tab::Firms => self.firms.selected_id(),
         };
         let row = selected.map(|id| (self.tab, self.focus(), id));
         let marquee = &mut self.shared.marquee;
@@ -309,6 +397,11 @@ impl App {
         for response in std::iter::once(response).chain(dropped) {
             self.on_answer(response);
         }
+        // Messages about reports have the firm's number, which tells nobody much.
+        for firm in self.firms.entries.iter().map(|entry| &entry.symbol) {
+            let status = &mut self.shared.status;
+            *status = status.replace(&format!("{} ", firm.id), &format!("{} ", firm.name));
+        }
         self.update_stocks();
     }
 
@@ -320,11 +413,19 @@ impl App {
         }
     }
 
-    /// Passes one answer to the shared symbols.
+    /// Passes one answer to the shared symbols, or to the 13F tab, which has a
+    /// search of its own.
     fn on_answer(&mut self, response: Response) {
         let shared = &mut self.shared;
         match response {
-            Response::Search { id, result } => self.symbols.on_search(id, result, shared),
+            Response::Search {
+                source: Source::Sec13f,
+                id,
+                result,
+            } => self.firms.on_search(id, result, shared),
+            Response::Search { source, id, result } => {
+                self.symbols.on_search(source, id, result, shared)
+            }
             Response::Reports {
                 source,
                 symbol,
@@ -345,9 +446,12 @@ impl App {
             return;
         }
         if self.lists.form.is_some() {
-            if self.lists.on_form_key(key, &mut self.shared) == Some(Kind::Stocks) {
-                // So that the next run has all that the list has.
-                self.symbols.keep_all();
+            // After saving, the next run should have all that the list has.
+            match self.lists.on_form_key(key, &mut self.shared) {
+                Some(Kind::Stocks) => self.symbols.keep(|_| true),
+                Some(Kind::Etfs) => self.symbols.keep(|symbol| !symbol.is_equity()),
+                Some(Kind::Firms) => self.firms.keep_all(),
+                Some(Kind::Fred) | None => {}
             }
             return;
         }
@@ -355,14 +459,19 @@ impl App {
             let wanted = self.lists.on_answer(key.code, &mut self.shared);
             return self.carry_out(wanted);
         }
+        if self.stocks.is_asking() {
+            self.stocks
+                .on_answer(key.code, &mut self.symbols, &mut self.shared);
+            return self.update_stocks();
+        }
         if self.tab == Tab::Fundamentals && self.fundamentals.is_confirming() {
             self.fundamentals
                 .on_confirm_key(key.code, &mut self.symbols, &mut self.shared);
             return;
         }
         match key.code {
-            KeyCode::F(n @ 1..=4) => return self.open_tab(Tab::ALL[usize::from(n) - 1]),
-            _ if self.focus() == Focus::Search => {}
+            KeyCode::F(n @ 1..=6) => return self.open_tab(Tab::ALL[usize::from(n) - 1]),
+            _ if self.is_typing() => {}
             _ if control => return,
             KeyCode::Char('q') => {
                 self.quit = true;
@@ -370,14 +479,7 @@ impl App {
             }
             KeyCode::Char('[') => return self.open_tab(self.tab.step(-1)),
             KeyCode::Char('S') => return self.open_save_form(),
-            KeyCode::Char('D') => {
-                // Not in the Lists tab, where it could seem to be about lists.
-                if let Some(kind) = self.kind() {
-                    let wanted = self.lists.clear(self.current().of(kind));
-                    self.carry_out(wanted);
-                }
-                return;
-            }
+            KeyCode::Char('D') => return self.ask_to_clear(),
             KeyCode::Char(']') => return self.open_tab(self.tab.step(1)),
             _ => {}
         }
@@ -392,6 +494,8 @@ impl App {
             Tab::Fred => self.fred.on_key(key, shared),
             Tab::Stocks => self.stocks.on_key(key, &mut self.symbols, shared),
             Tab::Fundamentals => self.fundamentals.on_key(key, &mut self.symbols, shared),
+            Tab::Etfs => self.etfs.on_key(key, &mut self.symbols, shared),
+            Tab::Firms => self.firms.on_key(key, &mut self.symbols, shared),
         }
         self.update_stocks();
     }
@@ -403,8 +507,7 @@ impl App {
             self.shared.status.clear();
             self.shared.hits = Hits::default(); // the old tab's positions
             // Symbols may have been removed in the other tab.
-            self.stocks.drop_removed(&self.symbols);
-            self.fundamentals.drop_removed(&self.symbols);
+            self.drop_removed();
             self.update_stocks();
         }
     }
@@ -414,7 +517,7 @@ impl App {
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
         let pos = Position::new(mouse.column, mouse.row);
         self.shared.mouse = Some(pos);
-        let asking = self.lists.form.is_some() || self.lists.is_asking();
+        let asking = self.lists.form.is_some() || self.lists.is_asking() || self.stocks.is_asking();
         if asking || (self.tab == Tab::Fundamentals && self.fundamentals.is_confirming()) {
             return;
         }
@@ -437,6 +540,8 @@ impl App {
                     Tab::Fred => self.fred.on_click(pos, shared),
                     Tab::Stocks => self.stocks.on_click(pos, &mut self.symbols, shared),
                     Tab::Fundamentals => self.fundamentals.on_click(pos, &mut self.symbols, shared),
+                    Tab::Etfs => self.etfs.on_click(pos, &mut self.symbols, shared),
+                    Tab::Firms => self.firms.on_click(pos, &mut self.symbols, shared),
                 }
                 return self.update_stocks();
             }
@@ -449,6 +554,8 @@ impl App {
             Tab::Fundamentals => self
                 .fundamentals
                 .on_wheel(pos, delta, &mut self.symbols, shared),
+            Tab::Etfs => self.etfs.on_wheel(pos, delta, &mut self.symbols, shared),
+            Tab::Firms => self.firms.on_wheel(pos, delta, shared),
         }
     }
 }

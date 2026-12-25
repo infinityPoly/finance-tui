@@ -29,6 +29,9 @@ struct Test {
     sec: Receiver<api::Request>,
     tiingo: Receiver<api::Request>,
     rates: Receiver<api::Request>,
+    etfs: Receiver<api::Request>,
+    firms: Receiver<api::Request>,
+    names: Receiver<api::Request>,
 }
 
 /// Starts an app, as after a restart if there is a session.
@@ -37,12 +40,18 @@ fn setup(session: Option<Session>, reports_dir: &Path) -> Test {
     let (sec_tx, sec) = channel();
     let (tiingo_tx, tiingo) = channel();
     let (rates_tx, rates) = channel();
+    let (etfs_tx, etfs) = channel();
+    let (firms_tx, firms) = channel();
+    let (names_tx, names) = channel();
     let app = App::new(Setup {
         fred: fred_tx,
         stocks: Senders {
             sec: Some(sec_tx),
             tiingo: Some(tiingo_tx),
             fred: Some(rates_tx),
+            etfs: Some(etfs_tx),
+            firms: Some(firms_tx),
+            names: Some(names_tx),
         },
         today: chrono::Local::now().date_naive(),
         session,
@@ -55,6 +64,9 @@ fn setup(session: Option<Session>, reports_dir: &Path) -> Test {
         sec,
         tiingo,
         rates,
+        etfs,
+        firms,
+        names,
     }
 }
 
@@ -115,6 +127,7 @@ fn symbols_open(tab: Tab, dir: &Path) -> Test {
     };
     let found = vec![symbol("QQQ", "ETF"), symbol("IBM", "Equity")];
     t.app.on_stock_data(api::Response::Search {
+        source: Source::Tiingo,
         id,
         result: Ok(found),
     });
@@ -187,6 +200,9 @@ fn answer_all(
                 Source::Sec => &t.sec,
                 Source::Tiingo => &t.tiingo,
                 Source::Fred => &t.rates,
+                Source::SecEtf => &t.etfs,
+                Source::Sec13f => &t.firms,
+                Source::SecNames => &t.names,
             };
             let Ok(request) = requests.try_recv() else {
                 continue;
@@ -474,6 +490,7 @@ fn every_tab_draws_at_any_size() {
             render(&mut t.app, w, h);
         }
         assert!(render(&mut t.app, 30, 5).contains("Please enlarge"));
+        assert!(render(&mut t.app, 60, 17).contains("F6 13F"));
     }
     let mut t = fred_with(&[]);
     assert!(render(&mut t.app, 100, 30).contains("Search for a series"));
@@ -504,10 +521,15 @@ fn without_a_key_the_new_tabs_only_explain() {
         reports_dir: "unused".into(),
         lists_path: None,
     });
-    for tab in [Tab::Stocks, Tab::Fundamentals] {
+    for (tab, key) in [
+        (Tab::Stocks, "TIINGO_KEY"),
+        (Tab::Fundamentals, "TIINGO_KEY"),
+        (Tab::Etfs, "SEC_CONTACT"),
+        (Tab::Firms, "SEC_CONTACT"),
+    ] {
         app.open_tab(tab);
         let text = render(&mut app, 120, 30);
-        assert!(text.contains("TIINGO_KEY"), "{text}");
+        assert!(text.contains(key), "{text}");
     }
 }
 
@@ -858,6 +880,101 @@ mod stocks_tab {
         assert_eq!(answer_all(&mut t, offline), ibm(&[Source::Tiingo]));
     }
 
+    /// The IDs of the stocks that are showing.
+    fn showing(t: &Test) -> Vec<&str> {
+        let visible = t.app.stocks.plot.series.iter().filter(|p| p.visible);
+        visible.map(|p| p.meta.id.as_str()).collect()
+    }
+
+    /// `a` hides all if any is showing, and otherwise shows all.
+    #[test]
+    fn all_stocks_on_and_off() {
+        let dir = TempDir::new("all");
+        let mut t = symbols_open(Tab::Stocks, &dir.0);
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(showing(&t), ["IBM"]);
+        press(&mut t.app, KeyCode::Char('a'));
+        assert!(showing(&t).is_empty());
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(showing(&t), ["IBM", "QQQ"]);
+        answer_all(&mut t, company);
+        assert!(render(&mut t.app, 120, 30).contains("● QQQ"));
+        // Off and on again needs no download.
+        press(&mut t.app, KeyCode::Char('a'));
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(showing(&t).len(), 2);
+        assert_eq!(answer_all(&mut t, company), []);
+        // In the search box it is just a letter.
+        press(&mut t.app, KeyCode::Char('/'));
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(showing(&t).len(), 2);
+    }
+
+    /// Hiding all saves the requests that have not been sent.
+    #[test]
+    fn hiding_all_stops_downloads() {
+        let dir = TempDir::new("all-stop");
+        let mut t = symbols_open(Tab::Stocks, &dir.0);
+        press(&mut t.app, KeyCode::Char('a'));
+        press(&mut t.app, KeyCode::Char('a'));
+        // Only the one that was on its way.
+        assert_eq!(answer_all(&mut t, company).len(), 1);
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(answer_all(&mut t, company).len(), 1);
+        let loaded = t.app.stocks.plot.series.iter();
+        assert_eq!(
+            loaded.filter(|p| matches!(p.data, Data::Ready(_))).count(),
+            2
+        );
+    }
+
+    /// Showing all tries those again that failed.
+    #[test]
+    fn showing_all_retries_what_failed() {
+        let dir = TempDir::new("all-failed");
+        let mut t = symbols_open(Tab::Stocks, &dir.0);
+        press(&mut t.app, KeyCode::Char('a'));
+        answer_all(&mut t, |_, _| failure("no connection", false));
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(answer_all(&mut t, company), []);
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(answer_all(&mut t, company).len(), 2);
+    }
+
+    /// A long list could use up Tiingo's hourly limit, so there is a question.
+    #[test]
+    fn showing_many_stocks_asks_first() {
+        let dir = TempDir::new("all-many");
+        let mut t = symbols_open(Tab::Stocks, &dir.0);
+        press(&mut t.app, KeyCode::Enter); // IBM is here then
+        answer_all(&mut t, company);
+        press(&mut t.app, KeyCode::Enter);
+        for i in 0..30 {
+            t.app.symbols.entries.push(crate::symbols::Entry {
+                symbol: symbol(&format!("CO{i:02}"), "Equity"),
+                saved: false,
+            });
+        }
+        let question =
+            "Download 31 stocks? The limit is 50 an hour. y = yes, o = only 1 here, other = no";
+        press(&mut t.app, KeyCode::Char('a'));
+        assert!(render(&mut t.app, 85, 30).contains(question));
+        press(&mut t.app, KeyCode::Char('q')); // no, and does not quit
+        assert!(!t.app.quit && showing(&t).is_empty());
+
+        press(&mut t.app, KeyCode::Char('a'));
+        press(&mut t.app, KeyCode::Char('o'));
+        assert_eq!(showing(&t), ["IBM"]);
+        assert_eq!(answer_all(&mut t, company), []);
+
+        press(&mut t.app, KeyCode::Char('a'));
+        press(&mut t.app, KeyCode::Char('a'));
+        press(&mut t.app, KeyCode::Char('y'));
+        assert_eq!(showing(&t).len(), 32);
+        assert_eq!(answer_all(&mut t, company).len(), 31);
+        render(&mut t.app, 120, 30);
+    }
+
     /// A symbol removed in Fundamentals is gone from Stocks too.
     #[test]
     fn removing_a_symbol_clears_it_everywhere() {
@@ -1056,7 +1173,7 @@ mod fundamentals_tab {
     fn hints_fit_a_small_terminal() {
         let mut app = setup(None, Path::new("unused")).app;
         for (tab, end) in [
-            (Tab::Lists, "F1-F4"),
+            (Tab::Lists, "F1-F6"),
             (Tab::Fred, "e csv"),
             (Tab::Stocks, "v view"),
         ] {
@@ -1419,6 +1536,576 @@ mod fundamentals_tab {
         assert_eq!(t.app.session().compared, ["AAPL"]);
         for (width, height) in [(20, 5), (60, 15), (80, 24)] {
             render(&mut t.app, width, height);
+        }
+    }
+}
+
+/// What the sources say about a made-up fund with two stocks, or with bonds if
+/// its name says so.
+fn fund(symbol: &str, source: Source) -> Result<NewReports, Failure> {
+    let is_bond_fund = symbol.starts_with('B');
+    let mut facts = vec![
+        "name,Test Fund,",
+        "expense_ratio_pct,0.03,Prospectus of 2026-04-28",
+        "net_assets,1729778525533,Holdings of 2026-09-30",
+        "holdings_count,2,Holdings of 2026-09-30",
+    ];
+    if is_bond_fund {
+        facts.push("duration_years,5.55,Holdings of 2026-09-30");
+        facts.push("average_maturity_years,8.1,Holdings of 2026-09-30");
+    }
+    let bonds = [
+        "US TREASURY N/B,,99,5000000,Bonds,4.25,2034-11-15,US",
+        "CASH FUND,,1,50000,Cash and money market funds,,,US",
+    ];
+    let stocks = [
+        "Apple Inc,AAPL,60,3000000,Common stocks,,,US",
+        "Nike Inc,NKE,40,2000000,Common stocks,,,US",
+    ];
+    let single = |mut report: Report| {
+        report.tables.truncate(1);
+        report
+    };
+    let report = |kind| match kind {
+        ReportKind::EtfFacts => sheet("field,value,source", &facts),
+        ReportKind::EtfBreakdown => sheet(
+            "group,name,percent",
+            &[
+                "Asset type,Common stocks,99.5",
+                "Asset type,Cash,0.5",
+                "Country,US,100",
+            ],
+        ),
+        ReportKind::EtfHoldings => sheet(
+            "name,ticker,percent,value,type,coupon_pct,maturity,country",
+            if is_bond_fund { &bonds } else { &stocks },
+        ),
+        ReportKind::Prices => sheet("date,close", &["2026-12-21,200", "2020-01-02,100"]),
+        ReportKind::Dividends => sheet(
+            "ex_dividend_date,amount",
+            &[
+                "2026-12-21,1",
+                "2026-09-21,1",
+                "2026-06-22,1",
+                "2026-03-23,1",
+                "2025-12-22,1",
+            ],
+        ),
+        _ => sheet("effective_date,split_factor", &["2010-02-10,2"]),
+    };
+    let kinds = source.reports().iter();
+    Ok(kinds.map(|&kind| (kind, single(report(kind)))).collect())
+}
+
+mod etfs_tab {
+    use super::*;
+
+    /// Text with gaps goes to the SEC's lists, and to Tiingo if they have
+    /// nothing. A single word goes to Tiingo at once.
+    #[test]
+    fn searches_with_gaps() {
+        let search = |t: &mut Test, text: &str| {
+            t.app.open_tab(Tab::Etfs);
+            t.app.etfs.focus = Focus::Search;
+            t.app.symbols.search.query.clear();
+            type_text(&mut t.app, text);
+            press(&mut t.app, KeyCode::Enter);
+        };
+        let sent = |requests: &Receiver<api::Request>| match requests.try_recv() {
+            Ok(api::Request::Search { id, text }) => Some((id, text)),
+            _ => None,
+        };
+        let mut t = setup(None, Path::new("unused"));
+        search(&mut t, "bnd");
+        assert_eq!(sent(&t.tiingo).unwrap().1, "bnd");
+        assert!(sent(&t.names).is_none());
+        t.app.on_stock_data(api::Response::Search {
+            source: Source::Tiingo,
+            id: 1,
+            result: Ok(Vec::new()),
+        });
+
+        for text in ["vanguard*bond", "vanguard bond"] {
+            search(&mut t, text);
+            let (id, asked) = sent(&t.names).unwrap();
+            assert_eq!(asked, text);
+            assert!(sent(&t.tiingo).is_none());
+            t.app.on_stock_data(api::Response::Search {
+                source: Source::SecNames,
+                id,
+                result: Ok(vec![symbol("BND", "ETF")]),
+            });
+            assert_eq!(t.app.symbols.results[0].id, "BND");
+        }
+
+        let nothing = Failure {
+            message: "no internet".into(),
+            limited: false,
+        };
+        for result in [Ok(Vec::new()), Err(nothing)] {
+            search(&mut t, "some*thing");
+            let (id, _) = sent(&t.names).unwrap();
+            t.app.on_stock_data(api::Response::Search {
+                source: Source::SecNames,
+                id,
+                result,
+            });
+            assert_eq!(sent(&t.tiingo).unwrap(), (id, "some*thing".to_string()));
+            t.app.on_stock_data(api::Response::Search {
+                source: Source::Tiingo,
+                id,
+                result: Ok(Vec::new()),
+            });
+            assert!(t.app.shared.status.contains("No symbols found"));
+        }
+    }
+
+    /// An app on this tab with the fund QQQ open. The company IBM is there too.
+    fn with_fund(dir: &Path) -> Test {
+        let mut t = symbols_open(Tab::Stocks, dir);
+        t.app.open_tab(Tab::Etfs);
+        t.app.etfs.focus = Focus::List;
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Enter);
+        t
+    }
+
+    /// Opening a fund asks for its filings, and for prices to get the yield.
+    #[test]
+    fn a_fund_with_its_costs_yield_and_holdings() {
+        let dir = TempDir::new("etf");
+        let mut t = with_fund(&dir.0);
+        let text = render(&mut t.app, 120, 40);
+        assert!(text.contains("Reading the fund's filings"), "{text}");
+        let (_, funds) = text.split_once("┌ Funds").unwrap();
+        assert!(!funds.contains("IBM"), "only funds are listed: {text}");
+        let asked = answer_all(&mut t, fund);
+        assert!(asked.contains(&("QQQ".into(), Source::SecEtf)), "{asked:?}");
+        assert!(asked.contains(&("QQQ".into(), Source::Tiingo)), "{asked:?}");
+
+        let text = render(&mut t.app, 120, 40);
+        for part in [
+            "QQQ · Test Fund",
+            "0.03%",
+            "2%",
+            "$1.73T",
+            "What the fund costs",
+        ] {
+            assert!(text.contains(part), "{part} {text}");
+        }
+        // The selected fact is explained, also when it is not known.
+        press(&mut t.app, KeyCode::Down);
+        let text = render(&mut t.app, 120, 40);
+        assert!(text.contains("4 payments in a year"), "{text}");
+        press(&mut t.app, KeyCode::Down);
+        let text = render(&mut t.app, 120, 40);
+        assert!(text.contains("Only funds with many bonds"), "{text}");
+
+        click(&mut t.app, "2 Breakdown");
+        let text = render(&mut t.app, 120, 40);
+        assert!(
+            text.contains("Asset type") && text.contains("99.50%"),
+            "{text}"
+        );
+        press(&mut t.app, KeyCode::Char('3'));
+        let text = render(&mut t.app, 120, 40);
+        assert!(
+            text.contains("Apple Inc") && text.contains("60.00"),
+            "{text}"
+        );
+
+        // The files are good for a week, and only the prices for a day.
+        for kind in Source::SecEtf.reports() {
+            age_file(&dir.0.join("QQQ").join(kind.files()[0]), 3);
+        }
+        let mut again = with_fund(&dir.0);
+        assert_eq!(answer_all(&mut again, fund), []);
+        assert!(render(&mut again.app, 120, 40).contains("$1.73T"));
+        for kind in Source::SecEtf.reports() {
+            age_file(&dir.0.join("QQQ").join(kind.files()[0]), 8);
+        }
+        let mut later = with_fund(&dir.0);
+        assert_eq!(
+            answer_all(&mut later, fund),
+            [("QQQ".to_string(), Source::SecEtf)]
+        );
+    }
+
+    /// Bonds have a coupon and a maturity in place of a ticker.
+    #[test]
+    fn a_bond_fund() {
+        let dir = TempDir::new("bonds");
+        let mut t = setup(None, &dir.0);
+        t.app.symbols.load(vec![symbol("BND", "ETF")], |_| true);
+        t.app.open_tab(Tab::Etfs);
+        t.app.etfs.restore(&t.app.symbols);
+        press(&mut t.app, KeyCode::Enter);
+        answer_all(&mut t, fund);
+        assert!(render(&mut t.app, 120, 40).contains("5.55 years"));
+        press(&mut t.app, KeyCode::Char('3'));
+        let text = render(&mut t.app, 120, 40);
+        assert!(
+            text.contains("4.25") && text.contains("2034-11-15"),
+            "{text}"
+        );
+        press(&mut t.app, KeyCode::Char('S'));
+        assert!(t.app.lists.form.is_none(), "bonds cannot be plotted");
+    }
+
+    /// Letters go into the filter, and Esc shows everything again.
+    #[test]
+    fn filter_and_save_holdings() {
+        let dir = TempDir::new("etf-filter");
+        let mut t = with_fund(&dir.0);
+        answer_all(&mut t, fund);
+        press(&mut t.app, KeyCode::Char('3'));
+        type_text(&mut t.app, "fnike");
+        let text = render(&mut t.app, 120, 40);
+        assert!(
+            text.contains("Nike Inc") && !text.contains("Apple Inc"),
+            "{text}"
+        );
+        type_text(&mut t.app, "q");
+        assert!(!t.app.quit);
+        press(&mut t.app, KeyCode::Esc);
+        assert!(render(&mut t.app, 120, 40).contains("Apple Inc"));
+
+        // The list is for the Stocks tab, and does not change what is there.
+        press(&mut t.app, KeyCode::Char('S'));
+        assert!(render(&mut t.app, 120, 40).contains("QQQ holdings"));
+        press(&mut t.app, KeyCode::Enter);
+        let list = t.app.lists.library.find("QQQ holdings").unwrap();
+        let ids: Vec<_> = list.items().iter().map(|i| i.id.to_string()).collect();
+        assert_eq!(ids, ["AAPL", "NKE"]);
+        assert_eq!(t.app.symbols.entries.len(), 2);
+        assert!(t.app.lists.loaded(Kind::Stocks).is_none());
+    }
+
+    /// `D` removes the funds from all tabs after a question. The company and
+    /// the files stay.
+    #[test]
+    fn clearing_removes_only_funds() {
+        let dir = TempDir::new("etf-clear");
+        let mut t = with_fund(&dir.0);
+        answer_all(&mut t, fund);
+        press(&mut t.app, KeyCode::Char('D'));
+        let text = render(&mut t.app, 80, 24);
+        assert!(text.contains("Clear the unsaved 1 fund from ETFs and Stocks? y = yes"));
+        press(&mut t.app, KeyCode::Char('n'));
+        assert_eq!(t.app.symbols.entries.len(), 2);
+
+        press(&mut t.app, KeyCode::Char('D'));
+        press(&mut t.app, KeyCode::Char('y'));
+        let left: Vec<_> = t
+            .app
+            .symbols
+            .entries
+            .iter()
+            .map(|e| &*e.symbol.id)
+            .collect();
+        assert_eq!(left, ["IBM"]);
+        assert!(t.app.etfs.open.is_none());
+        assert!(dir.0.join("QQQ/etf_holdings.csv").exists());
+        render(&mut t.app, 80, 24);
+        press(&mut t.app, KeyCode::Char('D'));
+        assert!(!t.app.lists.is_asking(), "there is nothing to lose");
+    }
+
+    /// `S` on the left saves the funds. Loading them again leaves companies
+    /// alone, and is offered as an overwrite the next time.
+    #[test]
+    fn save_and_load_a_list_of_funds() {
+        let dir = TempDir::new("etf-lists");
+        let mut t = with_fund(&dir.0);
+        answer_all(&mut t, fund);
+        press(&mut t.app, KeyCode::Esc);
+        press(&mut t.app, KeyCode::Char('S'));
+        assert!(render(&mut t.app, 120, 40).contains("Save what is in ETFs as a list"));
+        type_text(&mut t.app, "My funds");
+        assert!(render(&mut t.app, 120, 40).contains("Saves a new list of 1 fund"));
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(t.app.session().symbols.len(), 1, "saved funds are kept");
+        assert!(render(&mut t.app, 120, 40).contains("List: My funds"));
+
+        // It is in a list now, so there is no question.
+        press(&mut t.app, KeyCode::Char('D'));
+        assert!(!t.app.lists.is_asking());
+        assert_eq!(t.app.symbols.entries.len(), 1);
+        t.app.symbols.entries.push(crate::symbols::Entry {
+            symbol: symbol("BND", "ETF"),
+            saved: false,
+        });
+
+        t.app.open_tab(Tab::Lists);
+        let text = render(&mut t.app, 120, 40);
+        assert!(text.contains("My funds  ETFs, yours"), "{text}");
+        assert!(
+            text.contains(" 1 fund ") && !text.contains("not plotted"),
+            "{text}"
+        );
+        press(&mut t.app, KeyCode::Enter);
+        assert!(render(&mut t.app, 120, 40).contains("Replace the unsaved 1 fund in ETFs?"));
+        press(&mut t.app, KeyCode::Char('a'));
+        assert_eq!(t.app.tab, Tab::Etfs);
+        let ids = |t: &Test| -> Vec<String> {
+            let entries = t.app.symbols.entries.iter();
+            entries.map(|e| e.symbol.id.clone()).collect()
+        };
+        assert_eq!(ids(&t), ["IBM", "BND", "QQQ"]);
+
+        t.app.open_tab(Tab::Lists);
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Char('y'));
+        assert_eq!(ids(&t), ["IBM", "QQQ"], "companies stay");
+        press(&mut t.app, KeyCode::Enter); // opens the fund from its files
+        assert_eq!(t.app.etfs.open.as_deref(), Some("QQQ"));
+        press(&mut t.app, KeyCode::Esc);
+        press(&mut t.app, KeyCode::Char('S'));
+        assert!(render(&mut t.app, 120, 40).contains("Overwrites this list: 1 fund -> 1 fund"));
+    }
+
+    /// Companies are not funds, trusts without a report say why, and removing a
+    /// fund closes it.
+    #[test]
+    fn what_is_not_there() {
+        let dir = TempDir::new("etf-missing");
+        let mut t = with_fund(&dir.0);
+        answer_all(&mut t, |_, source| match source {
+            Source::SecEtf => failure("the SEC has no portfolio report for QQQ", false),
+            source => fund("QQQ", source),
+        });
+        let text = render(&mut t.app, 120, 40);
+        assert!(text.contains("no portfolio report"), "{text}");
+        t.app.etfs.focus = Focus::Results;
+        t.app.symbols.results_state.select(Some(1));
+        press(&mut t.app, KeyCode::Enter);
+        assert!(t.app.shared.status.contains("IBM is a company"));
+        t.app.etfs.focus = Focus::List;
+        press(&mut t.app, KeyCode::Char('d'));
+        assert!(t.app.etfs.open.is_none());
+        assert_eq!(t.app.symbols.entries.len(), 1);
+    }
+}
+
+mod firms_tab {
+    use super::*;
+
+    /// A made-up 13F report.
+    fn report(_: &str, _: Source) -> Result<NewReports, Failure> {
+        let facts = [
+            "name,BIG FUND LLC",
+            "report_date,2026-09-30",
+            "filed,2026-11-14",
+            "total_value,2000000000",
+            "previous_total_value,1000000000",
+            "positions,3",
+            "new_positions,1",
+            "sold_positions,1",
+            "top_ten_pct,100",
+        ];
+        let holdings = [
+            "APPLE INC,AAPL,50,1000000000,4000000,-5.7,Shares,COM,Equity",
+            "APPLE INC,AAPL,30,600000000,2000000,new,Put,COM,Equity",
+            "SPDR S&P 500,SPY,20,400000000,600000,0,Shares,TR UNIT,ETF",
+            "NIKE INC,NKE,0,0,0,sold,Shares,CL B,Equity",
+        ];
+        let columns = "name,ticker,percent,value,shares,change,type,class,security";
+        let mut reports = vec![
+            (ReportKind::FirmFacts, sheet("field,value", &facts)),
+            (ReportKind::FirmHoldings, sheet(columns, &holdings)),
+        ];
+        for (_, report) in &mut reports {
+            report.tables.truncate(1);
+        }
+        Ok(reports)
+    }
+
+    /// Searches, and answers with a firm of that name and one that holds it.
+    fn search(t: &mut Test) {
+        t.app.open_tab(Tab::Firms);
+        t.app.firms.focus = Focus::Search;
+        type_text(&mut t.app, "aapl");
+        press(&mut t.app, KeyCode::Enter);
+        let Ok(api::Request::Search { id, text }) = t.firms.try_recv() else {
+            panic!()
+        };
+        assert_eq!(text, "aapl");
+        t.app.on_stock_data(api::Response::Search {
+            source: Source::Sec13f,
+            id,
+            result: Ok(vec![symbol("CIK1", "Name"), symbol("CIK2", "Holder")]),
+        });
+    }
+
+    /// Everything on one firm, and the filter for the one found by a holding.
+    #[test]
+    fn find_firms_by_name_and_by_holding() {
+        let dir = TempDir::new("firms");
+        let mut t = setup(None, &dir.0);
+        search(&mut t);
+        assert!(t.app.symbols.results.is_empty(), "not the search of Stocks");
+        assert!(
+            t.app
+                .shared
+                .status
+                .starts_with("1 firms by name, 1 by what")
+        );
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(
+            answer_all(&mut t, report),
+            [("CIK1".to_string(), Source::Sec13f)]
+        );
+        let text = render(&mut t.app, 140, 40);
+        // The message has the name of the firm, and not its number.
+        assert!(t.app.shared.status.contains("CIK1 Company 13F"));
+        for part in [
+            "$2.00B (+100.0% in a quarter)",
+            "1 new, 1 sold",
+            "-5.7%",
+            "NIKE",
+        ] {
+            assert!(text.contains(part), "{part} {text}");
+        }
+
+        t.app.firms.focus = Focus::Results;
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Enter);
+        answer_all(&mut t, report);
+        let text = render(&mut t.app, 140, 40);
+        assert!(text.contains("Filter: aapl  2 of 4"), "{text}");
+        assert!(!text.contains("NIKE"), "{text}");
+        press(&mut t.app, KeyCode::Esc);
+        assert!(render(&mut t.app, 140, 40).contains("NIKE"));
+        press(&mut t.app, KeyCode::Esc);
+        assert_eq!(t.app.firms.focus, Focus::List);
+    }
+
+    /// Kept firms return in the next run, with their holdings from the files.
+    #[test]
+    fn keep_a_firm_and_save_its_holdings() {
+        let dir = TempDir::new("firms-kept");
+        let mut t = setup(None, &dir.0);
+        search(&mut t);
+        press(&mut t.app, KeyCode::Enter);
+        answer_all(&mut t, report);
+        t.app.firms.focus = Focus::List;
+        assert!(t.app.session().firms.is_empty());
+        press(&mut t.app, KeyCode::Char('w'));
+        assert_eq!(t.app.session().firms.len(), 1);
+
+        t.app.firms.focus = Focus::Table; // on the left, S saves the firms
+        press(&mut t.app, KeyCode::Char('S'));
+        press(&mut t.app, KeyCode::Enter);
+        let list = t.app.lists.library.find("CIK1 Company").unwrap();
+        let ids: Vec<_> = list.items().iter().map(|i| i.id.to_string()).collect();
+        assert_eq!(ids, ["AAPL", "SPY"], "no options and nothing sold");
+        assert!(list.description.contains("2026-09-30"));
+
+        let mut next = setup(Some(t.app.session()), &dir.0);
+        next.app.open_tab(Tab::Firms);
+        press(&mut next.app, KeyCode::Enter);
+        assert_eq!(answer_all(&mut next, report), []);
+        assert!(render(&mut next.app, 140, 40).contains("APPLE INC"));
+        press(&mut next.app, KeyCode::Esc);
+        press(&mut next.app, KeyCode::Char('d'));
+        assert!(next.app.firms.open.is_none());
+        assert!(render(&mut next.app, 140, 40).contains("Search for a firm"));
+    }
+
+    /// `S` on the left saves the firms, and loading brings them back.
+    #[test]
+    fn save_and_load_a_list_of_firms() {
+        let dir = TempDir::new("firms-lists");
+        let mut t = setup(None, &dir.0);
+        search(&mut t);
+        press(&mut t.app, KeyCode::Char('w'));
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Enter);
+        answer_all(&mut t, report);
+        t.app.firms.focus = Focus::List;
+        press(&mut t.app, KeyCode::Char('S'));
+        assert!(render(&mut t.app, 120, 40).contains("Save what is in 13F as a list"));
+        type_text(&mut t.app, "Big firms");
+        press(&mut t.app, KeyCode::Enter);
+        assert!(t.app.shared.status.contains("with 2 firms"));
+        assert_eq!(t.app.session().firms.len(), 2, "both are kept now");
+        press(&mut t.app, KeyCode::Char('D'));
+        assert!(t.app.firms.entries.is_empty() && !t.app.lists.is_asking());
+
+        t.app.open_tab(Tab::Lists);
+        assert!(render(&mut t.app, 120, 40).contains("Big firms  13F, yours"));
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(t.app.tab, Tab::Firms);
+        assert_eq!(t.app.firms.entries.len(), 2);
+        assert_eq!(answer_all(&mut t, report), [], "loading downloads nothing");
+        assert!(render(&mut t.app, 120, 40).contains("List: Big firms"));
+
+        // The next run knows which list it was.
+        let next = setup(Some(t.app.session()), &dir.0);
+        assert_eq!(next.app.firms.entries.len(), 2);
+        let json = serde_json::to_string(&t.app.session()).unwrap();
+        assert!(json.contains("Big firms"));
+    }
+
+    /// `D` removes all firms after a question, also while one is loading.
+    #[test]
+    fn clearing_removes_all_firms() {
+        let dir = TempDir::new("firms-clear");
+        let mut t = setup(None, &dir.0);
+        search(&mut t);
+        press(&mut t.app, KeyCode::Char('w'));
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Enter); // starts to load
+        t.app.firms.focus = Focus::List;
+        press(&mut t.app, KeyCode::Char('D'));
+        assert!(render(&mut t.app, 80, 24).contains("Clear the unsaved 2 firms from 13F?"));
+        press(&mut t.app, KeyCode::Char('y'));
+        assert!(t.app.firms.entries.is_empty() && t.app.firms.open.is_none());
+        assert!(t.app.session().firms.is_empty());
+        answer_all(&mut t, report); // the answer comes too late
+        assert!(render(&mut t.app, 140, 40).contains("Search for a firm"));
+    }
+
+    /// The table only draws the rows in view, but reaches the last one.
+    #[test]
+    fn thousands_of_holdings() {
+        let dir = TempDir::new("firms-large");
+        let mut t = setup(None, &dir.0);
+        search(&mut t);
+        press(&mut t.app, KeyCode::Enter);
+        answer_all(&mut t, |symbol, source| {
+            let mut reports = report(symbol, source)?;
+            let rows = &mut reports[1].1.tables[0].rows;
+            let row = rows[0].clone();
+            rows.resize(20_000, row);
+            rows[19_999][0] = "THE LAST ONE".into();
+            Ok(reports)
+        });
+        for (width, height) in [(60, 17), (80, 24), (200, 60)] {
+            assert!(!render(&mut t.app, width, height).contains("THE LAST ONE"));
+            press(&mut t.app, KeyCode::End);
+            assert!(render(&mut t.app, width, height).contains("THE LAST ONE"));
+            press(&mut t.app, KeyCode::Up);
+            press(&mut t.app, KeyCode::Home);
+        }
+        mouse(&mut t.app, MouseEventKind::ScrollDown, 150, 30);
+        render(&mut t.app, 200, 60);
+        assert_eq!(t.app.firms.holdings.state.selected(), Some(1));
+    }
+
+    /// The key hints must not be cut off at 80 columns.
+    #[test]
+    fn hints_fit_a_small_terminal() {
+        let mut firms = crate::tabs::firms::Firms::default();
+        let mut etfs = crate::tabs::etfs::Etfs::default();
+        for page in crate::tabs::etfs::Page::ALL {
+            etfs.page = page;
+            for focus in [Focus::Search, Focus::Results, Focus::List, Focus::Table] {
+                (firms.focus, etfs.focus) = (focus, focus);
+                for hint in [ui::firms::hints(&firms), ui::etfs::hints(&etfs)] {
+                    assert!(hint.chars().count() <= 80, "{hint}");
+                }
+            }
         }
     }
 }

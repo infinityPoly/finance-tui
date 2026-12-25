@@ -27,10 +27,10 @@ use crate::{
 pub fn hints(stocks: &Stocks) -> &'static str {
     match stocks.focus {
         Focus::Search => {
-            "Enter search · Esc leave search · Ctrl+U clear · F1-F4 tabs · Ctrl+C quit"
+            "Enter search · Esc leave search · Ctrl+U clear · F1-F6 tabs · Ctrl+C quit"
         }
-        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F4 tabs",
-        _ => "Enter plot · r reload · w keep · d remove · D clear all · S save list · v view",
+        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F6 tabs",
+        _ => "Enter plot · a all on/off · w keep · d remove · D clear · S save list · v view",
     }
 }
 

@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use super::{Failure, Http, NewReports, Request, Response, Source, Symbol, handle_reports};
 use crate::{
+    pattern::Pattern,
     report::{Report, ReportKind, Table, number},
     splits::decimals,
 };
@@ -36,6 +37,7 @@ pub fn spawn(api_key: String) -> (Sender<Request>, Receiver<Response>) {
         };
         match request {
             Request::Search { id, text } => Response::Search {
+                source: Source::Tiingo,
                 id,
                 result: search(&http, &text).map_err(failure),
             },
@@ -46,11 +48,23 @@ pub fn spawn(api_key: String) -> (Sender<Request>, Receiver<Response>) {
     })
 }
 
-/// Asks Tiingo for symbols and names that match a text.
+/// Asks Tiingo for symbols and names that contain a text. It does not know `*`,
+/// so then this asks for the longest part, and picks from the first 100 results.
+/// `SecNames` finds more.
 fn search(http: &Http, text: &str) -> Result<Vec<Symbol>> {
-    let (status, body) = http.get(SEARCH_URL, &[("query", text), ("limit", "100")])?;
+    let pattern = Pattern::new(text);
+    let query = if pattern.has_star() {
+        pattern.longest()
+    } else {
+        text
+    };
+    let (status, body) = http.get(SEARCH_URL, &[("query", query), ("limit", "100")])?;
     check(status)?;
-    parse_search(&body, text)
+    let mut found = parse_search(&body, text)?;
+    if pattern.has_star() {
+        found.retain(|s| pattern.matches(&s.name) || pattern.matches(&s.id));
+    }
+    Ok(found)
 }
 
 /// Turns an HTTP status other than 200 into an error that the user can

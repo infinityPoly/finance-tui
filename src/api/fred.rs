@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::{Failure, Http, NewReports, Source, handle_reports};
 use crate::{
+    pattern::Pattern,
     report::{Report, ReportKind, Table},
     series::Point,
 };
@@ -162,11 +163,73 @@ struct ErrorBody {
     error_message: String,
 }
 
-/// Finds up to 50 series, the best match first.
+/// The most results of a search. More would be too many to look through.
+const SEARCH_LIMIT: usize = 50;
+
+/// Finds series, the best match first. A `*` stands for any text.
 fn search(http: &Http, text: &str) -> Result<Vec<SeriesMeta>> {
+    let pattern = Pattern::new(text);
+    if pattern.has_star() {
+        search_pattern(http, text, &pattern)
+    } else {
+        search_words(http, text, SEARCH_LIMIT)
+    }
+}
+
+/// Finds series whose ID, title and units match a pattern.
+///
+/// FRED knows `*` in IDs, such as `CPI*SL`, but not in titles. There it finds
+/// whole words anywhere, so this asks for many series and picks those that
+/// match. If there are none, a part may be half a word, which FRED cannot find.
+/// Then this looks for the longest words, one at a time.
+fn search_pattern(http: &Http, text: &str, pattern: &Pattern) -> Result<Vec<SeriesMeta>> {
+    let words = pattern.words();
+    if words.is_empty() {
+        bail!("type some text next to the *");
+    }
+    let limit = SEARCH_LIMIT.to_string();
     let params = [
         ("search_text", text),
-        ("limit", "50"),
+        ("search_type", "series_id"),
+        ("limit", &*limit),
+        ("order_by", "popularity"),
+        ("sort_order", "desc"),
+    ];
+    // IDs have no spaces.
+    let mut found = if text.contains(' ') {
+        Vec::new()
+    } else {
+        get::<SearchBody>(http, "series/search", &params)?.seriess
+    };
+    let together = words.join(" ");
+    let mut queries = vec![together.as_str()];
+    if words.len() > 1 {
+        queries.extend(words.iter().take(2)); // each is a request
+    }
+    for query in queries {
+        let candidates = search_words(http, query, 1000)?;
+        let knows_words = !candidates.is_empty();
+        let matching = candidates.into_iter().filter(|s| {
+            let name = format!("{} {} {}", s.id, s.title, s.units);
+            pattern.matches(&name) && found.iter().all(|other| other.id != s.id)
+        });
+        let matching: Vec<_> = matching.collect();
+        found.extend(matching);
+        // If FRED knows the words, looking for fewer of them hardly helps.
+        if knows_words || !found.is_empty() {
+            break;
+        }
+    }
+    found.truncate(SEARCH_LIMIT);
+    Ok(found)
+}
+
+/// Finds series that have all these words, in any order.
+fn search_words(http: &Http, text: &str, limit: usize) -> Result<Vec<SeriesMeta>> {
+    let limit = limit.to_string();
+    let params = [
+        ("search_text", text),
+        ("limit", &*limit),
         ("order_by", "search_rank"),
         ("sort_order", "desc"),
     ];

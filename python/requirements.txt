@@ -1,3 +1,6 @@
 # Pinned, because EdgarTools changes often. Its main job here is knowing which
 # SEC field names mean the same thing, and working out missing quarters.
 edgartools==6.7.0
+# EdgarTools 6.7.0 calls it in a way that later versions no longer accept, which
+# breaks the lookup of ETFs.
+pyarrow==23.0.1

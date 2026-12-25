@@ -30,16 +30,31 @@ pub enum Source {
     /// Only for exchange rates here. In requests and reports, these have the
     /// currency in place of the symbol.
     Fred,
+    /// The SEC's filings on funds.
+    SecEtf,
+    /// The SEC's 13F reports of investment firms. The "symbol" of a firm is its
+    /// number at the SEC, such as `CIK1067983`.
+    Sec13f,
+    /// The SEC's lists of all funds and companies, for searches that Tiingo
+    /// cannot do. It has no reports.
+    SecNames,
 }
 
 impl Source {
     /// All sources, to go through them in a loop.
-    pub const ALL: [Source; 3] = [Source::Sec, Source::Tiingo, Source::Fred];
+    pub const ALL: [Source; 6] = [
+        Source::Sec,
+        Source::Tiingo,
+        Source::Fred,
+        Source::SecEtf,
+        Source::Sec13f,
+        Source::SecNames,
+    ];
 
     /// The name for messages.
     pub fn name(self) -> &'static str {
         match self {
-            Source::Sec => "the SEC",
+            Source::Sec | Source::SecEtf | Source::Sec13f | Source::SecNames => "the SEC",
             Source::Tiingo => "Tiingo",
             Source::Fred => "FRED",
         }
@@ -61,6 +76,13 @@ impl Source {
                 ReportKind::Splits,
             ],
             Source::Fred => &[ReportKind::ExchangeRate],
+            Source::SecEtf => &[
+                ReportKind::EtfFacts,
+                ReportKind::EtfBreakdown,
+                ReportKind::EtfHoldings,
+            ],
+            Source::Sec13f => &[ReportKind::FirmFacts, ReportKind::FirmHoldings],
+            Source::SecNames => &[],
         }
     }
 
@@ -70,13 +92,18 @@ impl Source {
             Source::Sec => "reports",
             Source::Tiingo => "prices",
             Source::Fred => "exchange rate",
+            Source::SecEtf => "fund data",
+            Source::Sec13f => "13F holdings",
+            Source::SecNames => "names",
         }
     }
 
     /// What to do when this source has not been set up.
     pub fn setup(self) -> &'static str {
         match self {
-            Source::Sec => "Add SEC_CONTACT=<your email> to .env and restart to get SEC reports",
+            Source::Sec | Source::SecEtf | Source::Sec13f | Source::SecNames => {
+                "Add SEC_CONTACT=<your email> to .env and restart to get SEC reports"
+            }
             Source::Tiingo => {
                 "Add TIINGO_KEY=<your key> to .env and restart to find stocks and prices"
             }
@@ -85,7 +112,8 @@ impl Source {
     }
 }
 
-/// A stock or fund, as found by a search.
+/// A stock or fund, as found by a search. Also an investment firm: then the ID
+/// is its number at the SEC, and the kind says how the search found it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Symbol {
     pub id: String,
@@ -109,7 +137,7 @@ pub type NewReports = Vec<(ReportKind, Report)>;
 /// What the app asks a download thread to do.
 #[derive(Debug, PartialEq)]
 pub enum Request {
-    /// For Tiingo only. `id` lets the UI ignore answers to searches it
+    /// For symbols at Tiingo, and for firms at the SEC. `id` lets the UI ignore answers to searches it
     /// has since replaced.
     Search { id: u64, text: String },
     /// Everything the source has on a symbol.
@@ -120,6 +148,7 @@ pub enum Request {
 /// `Err` with the reason why there is none.
 pub enum Response {
     Search {
+        source: Source,
         id: u64,
         result: Result<Vec<Symbol>, Failure>,
     },
@@ -144,6 +173,7 @@ impl Request {
     pub fn fail(self, source: Source, failure: Failure) -> Response {
         match self {
             Request::Search { id, .. } => Response::Search {
+                source,
                 id,
                 result: Err(failure),
             },
@@ -157,11 +187,10 @@ impl Request {
 }
 
 impl Response {
-    /// Who answered. Only Tiingo has a symbol search.
+    /// Who answered.
     pub fn source(&self) -> Source {
         match self {
-            Response::Search { .. } => Source::Tiingo,
-            Response::Reports { source, .. } => *source,
+            Response::Search { source, .. } | Response::Reports { source, .. } => *source,
         }
     }
 

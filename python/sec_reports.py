@@ -11,10 +11,11 @@ Per-share figures and share counts are given as filed, with the filing date:
 splits up to that date are included in them, later ones are not.
 """
 
-import json
 import re
 import sys
 from dataclasses import replace
+
+from sec_common import answer
 
 ANNUAL_FORMS = ("10-K", "20-F", "40-F")
 FORMS = ANNUAL_FORMS + ("10-Q", "6-K")
@@ -446,15 +447,5 @@ def reports(symbol):
     return result
 
 
-def main():
-    """Prints the reports, or the error, as JSON for the app to read."""
-    try:
-        answer = {"reports": reports(sys.argv[1])}
-    except Exception as error:  # the app shows it, whatever it is
-        text = str(error).strip() or type(error).__name__
-        answer = {"error": text.splitlines()[0][:200]}
-    json.dump(answer, sys.stdout)
-
-
 if __name__ == "__main__":
-    main()
+    answer("reports", reports, sys.argv[1])

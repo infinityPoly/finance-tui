@@ -23,6 +23,15 @@ pub enum ReportKind {
     Prices,
     /// What a dollar costs in a currency, for the ratios of foreign companies.
     ExchangeRate,
+    /// Single facts about a fund: fees, duration, and how it works. This and
+    /// the kinds below have rows for things, not for periods.
+    EtfFacts,
+    /// How much of a fund is in each kind of asset, country and so on.
+    EtfBreakdown,
+    EtfHoldings,
+    /// The totals of an investment firm's 13F report.
+    FirmFacts,
+    FirmHoldings,
 }
 
 /// Whether a table has a row for each year or for each quarter.
@@ -55,6 +64,17 @@ impl ReportKind {
         ReportKind::Ratios,
     ];
 
+    /// Those that other tabs show, or that only serve to work out others.
+    pub const OTHERS: [ReportKind; 7] = [
+        ReportKind::Prices,
+        ReportKind::ExchangeRate,
+        ReportKind::EtfFacts,
+        ReportKind::EtfBreakdown,
+        ReportKind::EtfHoldings,
+        ReportKind::FirmFacts,
+        ReportKind::FirmHoldings,
+    ];
+
     /// The name on the screen.
     pub fn label(self) -> &'static str {
         match self {
@@ -68,6 +88,11 @@ impl ReportKind {
             ReportKind::Ratios => "Ratios",
             ReportKind::Prices => "Closing prices",
             ReportKind::ExchangeRate => "Exchange rate",
+            ReportKind::EtfFacts => "Fund facts",
+            ReportKind::EtfBreakdown => "Fund breakdown",
+            ReportKind::EtfHoldings => "Fund holdings",
+            ReportKind::FirmFacts => "13F summary",
+            ReportKind::FirmHoldings => "13F holdings",
         }
     }
 
@@ -84,6 +109,10 @@ impl ReportKind {
             }
             ReportKind::Dividends | ReportKind::Splits | ReportKind::Prices => &[Source::Tiingo],
             ReportKind::ExchangeRate => &[Source::Fred],
+            // The yield is worked out from Tiingo's prices and dividends.
+            ReportKind::EtfFacts => &[Source::SecEtf, Source::Tiingo],
+            ReportKind::EtfBreakdown | ReportKind::EtfHoldings => &[Source::SecEtf],
+            ReportKind::FirmFacts | ReportKind::FirmHoldings => &[Source::Sec13f],
         }
     }
 
@@ -114,6 +143,11 @@ impl ReportKind {
             ReportKind::Ratios => &["ratios_annual.csv", "ratios_quarterly.csv"],
             ReportKind::Prices => &["prices.csv"],
             ReportKind::ExchangeRate => &["exchange_rate.csv"],
+            ReportKind::EtfFacts => &["etf_facts.csv"],
+            ReportKind::EtfBreakdown => &["etf_breakdown.csv"],
+            ReportKind::EtfHoldings => &["etf_holdings.csv"],
+            ReportKind::FirmFacts => &["13f_facts.csv"],
+            ReportKind::FirmHoldings => &["13f_holdings.csv"],
         }
     }
 

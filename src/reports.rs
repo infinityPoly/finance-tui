@@ -104,13 +104,18 @@ impl Reports {
     }
 
     /// Whether all that a source has on a symbol is here and still new enough:
-    /// prices from after the last close, and the rest from today.
+    /// prices from after the last close, what funds and firms hold from the last
+    /// seven days, and the rest from today.
     fn is_current(&self, (symbol, source): &Download, today: NaiveDate) -> bool {
         source.reports().iter().all(|kind| {
             let loaded = self.loaded.get(&(symbol.clone(), *kind));
             loaded.is_some_and(|loaded| match source {
                 Source::Tiingo => loaded.fetched >= last_close(Utc::now()),
                 Source::Sec | Source::Fred => loaded.fetched.date_naive() == today,
+                // These are only filed once a quarter.
+                Source::SecEtf | Source::Sec13f | Source::SecNames => {
+                    loaded.fetched.date_naive() + Days::new(7) > today
+                }
             })
         })
     }
@@ -152,6 +157,15 @@ impl Reports {
         });
         self.loading.extend(needed.iter().cloned());
         needed
+    }
+
+    /// Whether a report can be shown without a download. Looks on disk too.
+    pub fn is_ready(&mut self, (symbol, kind): &Key, today: NaiveDate) -> bool {
+        kind.sources().iter().all(|source| {
+            let download = (symbol.clone(), *source);
+            self.read_from_disk(&download);
+            self.is_current(&download, today)
+        })
     }
 
     /// Adds a download to those needed, unless there is no point.
@@ -215,6 +229,11 @@ impl Reports {
             missing: None,
         };
         self.loaded.insert(key, loaded);
+    }
+
+    /// Takes back a download that is no longer wanted. It can be asked for again.
+    pub fn stop(&mut self, download: &Download) {
+        self.loading.remove(download);
     }
 
     /// Takes back a download that cannot be done.

@@ -41,6 +41,15 @@ pub fn about(kind: ReportKind) -> &'static str {
         }
         ReportKind::Prices => "The price of a share at the end of each day.",
         ReportKind::ExchangeRate => "What one US dollar costs in another currency.",
+        ReportKind::EtfFacts => {
+            "What a fund costs, how it reacts to interest rates, and how it works."
+        }
+        ReportKind::EtfBreakdown => "How a fund's money is spread, in percent of its net assets.",
+        ReportKind::EtfHoldings => "Everything a fund owned at the end of a quarter.",
+        ReportKind::FirmFacts => "The totals of an investment firm's quarterly 13F report.",
+        ReportKind::FirmHoldings => {
+            "The US stocks, funds and options that an investment firm held at the end of a quarter."
+        }
     }
 }
 
@@ -195,6 +204,89 @@ pub fn explain(field: &str) -> Option<&'static str> {
         "price_to_free_cash_flow" => {
             "Market value divided by free cash flow. Like P/E, but with cash in place of profit."
         }
+        // Facts about funds, from python/sec_etf.py and src/funds.rs.
+        "expense_ratio_pct" => {
+            "What the fund costs a year, in percent of what you have in it. It is taken out of \
+             the fund bit by bit, so you never see a bill."
+        }
+        "expense_before_waiver_pct" => {
+            "What the fund would cost if its company did not give up a part of its fees for now."
+        }
+        "management_fee_pct" => "The part of the yearly cost that goes to the fund's managers.",
+        "distribution_yield_pct" => {
+            "What the fund paid out in a year, in percent of its last price. For bond funds, the \
+             30-day SEC yield on the fund's website looks ahead instead; it is not in the filings."
+        }
+        "duration_years" => {
+            "How strongly the price reacts to interest rates: with a duration of 6, it falls by \
+             about 6% if all rates rise by one point, and rises by 6% if they fall. Worked out \
+             from the fund's own report on its sensitivity."
+        }
+        "average_maturity_years" => {
+            "How long until the fund's bonds are paid back, on average by weight. Mortgages are \
+             often paid back much earlier than this."
+        }
+        "average_coupon_pct" => {
+            "The interest that the fund's bonds pay on their face value, on average by weight. \
+             Not a yield, as bonds can cost more or less than their face value."
+        }
+        "net_assets" => {
+            "What everything in the fund is worth, minus its debts. For all share classes."
+        }
+        "net_flow_3_months" => {
+            "The money that investors put into the fund minus what they took out, in the three \
+             months of the report."
+        }
+        "holdings_count" => "How many securities the fund holds, including cash and derivatives.",
+        "top_ten_pct" => {
+            "How much of the total is in the ten largest positions. High means that a few of them \
+             decide how it does."
+        }
+        "portfolio_turnover_pct" => {
+            "How much of the portfolio was replaced in a year. Trading costs money, which is not \
+             part of the expense ratio."
+        }
+        "fund_type" => {
+            "What the fund says it is. An index fund copies a list of securities. If that is \
+             missing, its managers choose what to buy."
+        }
+        "objective" => "What the fund tries to do, in its own words.",
+        "strategy" => "How it tries to do that, in its own words.",
+        "tracking_difference_pct" => {
+            "The fund's return minus that of its index in a year, after costs, in percentage \
+             points. An index fund should lag by about its costs."
+        }
+        "derivatives_notional_pct" => {
+            "The size of the bets made with derivatives, such as futures and swaps, in percent of \
+             net assets. Funds that aim for two or three times an index have a lot of them."
+        }
+        "creation_unit_shares" => {
+            "Large traders can swap this many shares of the ETF for the securities in it, or the \
+             other way round. That keeps its price close to what it holds."
+        }
+        "created_in_kind_pct" => {
+            "How much of the payment for new ETF shares was in securities instead of cash. The \
+             traders then bear the cost of buying them, and not the fund."
+        }
+        "redeemed_in_kind_pct" => {
+            "How much was paid in securities instead of cash when ETF shares were handed back. \
+             This lets a fund part with shares without a taxable gain."
+        }
+        "authorized_participants" => {
+            "The traders that may create and redeem shares of the ETF, and how many of them did \
+             so in the year. With only a few, its price can stray in a crisis."
+        }
+        "largest_participants" => "Those that created and redeemed the most.",
+        "securities_lending" => {
+            "Whether the fund may lend its securities to others for a fee. That earns some money, \
+             with a small risk that the borrower fails."
+        }
+        "lending_income" => "What the fund earned in a year by lending its securities.",
+        "diversified" => {
+            "Whether the fund follows the legal limits for how much it may put into one company."
+        }
+        "exchange" => "Where the ETF is mainly traded.",
+        "adviser" => "The company that manages the fund.",
         _ => return None,
     })
 }
@@ -223,6 +315,16 @@ mod tests {
             .collect();
         assert!(fields.len() > 40, "{fields:?}");
         for field in fields {
+            assert!(explain(field).is_some(), "{field}");
+        }
+
+        // The list of facts in the other script, one on each line.
+        let script = include_str!("../python/sec_etf.py");
+        let (_, facts) = script.split_once("FACTS = [").unwrap();
+        let facts: Vec<&str> = facts.split(']').next().unwrap().split('"').collect();
+        let facts = facts.iter().skip(1).step_by(2).filter(|f| **f != "name");
+        assert_eq!(facts.clone().count(), 26);
+        for field in facts.chain(&["distribution_yield_pct"]) {
             assert!(explain(field).is_some(), "{field}");
         }
     }

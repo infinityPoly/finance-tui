@@ -2,3 +2,4 @@
 .env
 /exports
 /fundamentals
+__pycache__/

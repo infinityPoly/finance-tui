@@ -168,6 +168,10 @@ impl Fred {
                 ..
             } => {
                 shared.status = match results.len() {
+                    0 if self.search.query.contains('*') => {
+                        "No series found. The parts must be in order, and a long one a whole word"
+                            .into()
+                    }
                     0 => format!("No series found for \"{}\"", self.search.query),
                     n => format!("{n} results. Enter or click adds one to the plot"),
                 };

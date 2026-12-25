@@ -1,14 +1,16 @@
 # fred-tui
 
-A terminal app for looking at economic data, stock prices and company
-financials. It is written in Rust with [ratatui](https://ratatui.rs).
+A terminal app for looking at economic data, stock prices, company financials,
+funds, and what investment firms hold. It is written in Rust with [ratatui](https://ratatui.rs).
 
 | Tab | What it does | Data from |
 |---|---|---|
-| `F1` Lists | Loads ready-made or your own lists of series and stocks | – |
+| `F1` Lists | Loads ready-made or your own lists of series, stocks, funds and firms | – |
 | `F2` FRED | Searches economic series and plots them together or separately | [FRED](https://fred.stlouisfed.org) |
 | `F3` Stocks | Plots daily closing prices, adjusted for splits | [Tiingo](https://www.tiingo.com) |
 | `F4` Fundamentals | Shows a company's reports and ratios, and compares companies | [SEC EDGAR](https://www.sec.gov/edgar), Tiingo, FRED |
+| `F5` ETFs | Shows what a fund costs, pays and holds, its duration, and how it works | SEC EDGAR, Tiingo |
+| `F6` 13F | Finds investment firms by name or by what they hold, and shows their holdings | SEC EDGAR |
 
 - [Getting started](#getting-started)
 - [Keys](#keys)
@@ -38,8 +40,8 @@ SEC_CONTACT=<your email address>
 | Setting | Needed for | Where to get it |
 |---|---|---|
 | `FRED_KEY` | Starting the app | [Free key from FRED](https://fred.stlouisfed.org/docs/api/api_key.html) |
-| `TIINGO_KEY` | Symbol search, prices, dividends and splits | Free account at Tiingo |
-| `SEC_CONTACT` | Company reports and ratios | Your own address. The SEC asks automated tools to say who runs them |
+| `TIINGO_KEY` | Search for one word, prices, dividends and splits | Free account at Tiingo |
+| `SEC_CONTACT` | Company reports and ratios, funds, 13F | Your own address. The SEC asks automated tools to say who runs them |
 
 Then start it from the project folder, as the app looks for its files there:
 
@@ -59,13 +61,25 @@ The bottom line of the screen shows the most useful keys for where you are.
 
 | Key | Action |
 |---|---|
-| `F1`–`F4`, `[` `]` | Switch tabs |
+| `F1`–`F6`, `[` `]` | Switch tabs |
 | `Tab`, `Shift+Tab` | Next or previous panel |
 | `↑` `↓` or `j` `k`, `PgUp` `PgDn`, `Home` `End` | Move through a list |
 | `/` | Search (not in Lists) |
-| `S` | Save what the tab holds as a list, or overwrite one |
-| `D` | Clear the tab (not in Lists) |
+| `S` | Save what the tab holds as a list, or overwrite one. On the right side of ETFs and 13F: save the open holdings as a list for Stocks |
+| `D` | Clear the tab (not in Lists). In ETFs, that removes the funds from Stocks too, but no companies |
 | `q`, `Ctrl+C` | Quit. While typing, only `Ctrl+C` does |
+
+**Searching**
+
+| You type | It finds |
+|---|---|
+| `vanguard*bond` | Names with these parts in this order. `*` stands for any text, or none |
+| `bond vanguard` | Names with all these words, in any order |
+| `CPI*SL` | Also works for tickers and for the IDs of series |
+
+The parts may be pieces of words, as in `vang*bond`. Only FRED needs at least one
+whole word. This also works in the filter for holdings. The 13F search treats `*`
+as a space.
 
 **Plots** (FRED, Stocks, and comparisons in Fundamentals)
 
@@ -83,9 +97,11 @@ The bottom line of the screen shows the most useful keys for where you are.
 |---|---|
 | Lists | `Enter` load, `a` add to what is in the tab, `d` delete your own list, `→` `←` go into and out of its contents |
 | FRED | `Enter` add a result, or show and hide a series; `d` remove |
-| Stocks | `Enter` add a result, or plot and hide a stock; `r` download again; `w` keep for next time; `d` remove |
+| Stocks | `Enter` add a result, or plot and hide a stock; `a` hide all stocks, or show all if none is showing; `r` download again; `w` keep for next time; `d` remove |
 | Fundamentals, list | `Enter` open; `→` `←` expand and collapse one, `+` `-` all; `Space` pick for comparison; `w` keep; `d` remove; `x` delete its files, `X` those of all |
 | Fundamentals, report | `?` explain the terms; `↑` `↓` choose the field in the chart; `←` `→` move through periods; `a` annual or quarterly; `c` compare the picked stocks; `r` download again; `Esc` back |
+| ETFs | `Enter` open a fund; `1` overview, `2` breakdown, `3` holdings; `↑` `↓` choose a fact to explain it; `f` filter the holdings; `w` keep; `d` remove; `r` download again; `Esc` back |
+| 13F | `Enter` search, or open a firm; `f` filter the holdings; `w` keep; `d` remove; `r` download again; `Esc` back |
 
 The mouse works too: click tabs, buttons and rows, use the wheel to scroll, and
 hover over a chart to read its values. Not every terminal passes on the mouse.
@@ -106,11 +122,12 @@ hover over a chart to read its values. Not every terminal passes on the mouse.
         |                     v     +-------+
   +------------------------------+  | store |--> files
   |  one worker thread for each: |  +-------+
-  |  FRED, rates, Tiingo, SEC    |
+  |  FRED, rates, Tiingo, and    |
+  |  SEC reports, funds, firms   |
   +------------------------------+
         |                    |
         v                    v
-   FRED, Tiingo        Python script --> SEC
+   FRED, Tiingo        Python scripts --> SEC
 ```
 
 `main.rs` runs a loop, and each round does four things:
@@ -158,6 +175,8 @@ shown, such as scroll positions, where the buttons are, and the comparison plot.
 | `fred.rs` | Search for series and plot them. The simplest full tab, so a good first one to read |
 | `stocks.rs` | Plot closing prices, and keep them up to date while the tab is open |
 | `fundamentals.rs` | Open reports, compare companies, explain terms, delete saved files |
+| `etfs.rs` | Open a fund and move through its pages. Shares its symbols with Stocks |
+| `firms.rs` | Search for investment firms and open their 13F reports |
 | `lists.rs` | Load, add and delete lists, and the form that saves one |
 
 ### `src/ui/`: drawing
@@ -165,7 +184,8 @@ shown, such as scroll positions, where the buttons are, and the comparison plot.
 | File | Job |
 |---|---|
 | `mod.rs` | Divides the screen: tab bar, the open tab, status line, key hints |
-| `fred.rs`, `stocks.rs`, `fundamentals.rs`, `lists.rs` | Draw one tab each |
+| `fred.rs`, `stocks.rs`, `fundamentals.rs`, `etfs.rs`, `firms.rs`, `lists.rs` | Draw one tab each |
+| `holdings.rs` | The table of holdings in ETFs and 13F. Only makes the rows in view |
 | `terms.rs` | The explanations that `?` shows |
 | `plot_panel.rs` | The plot area with its buttons, for one chart or several |
 | `chart.rs` | One line chart, with axes and a crosshair for the mouse |
@@ -179,17 +199,20 @@ shown, such as scroll positions, where the buttons are, and the comparison plot.
 | `mod.rs` | The worker thread, the HTTP client, and the requests and answers for stocks |
 | `fred.rs` | Series search and values, and exchange rates |
 | `tiingo.rs` | Symbol search. One request brings all prices, dividends and splits of a stock |
-| `sec.rs` | Runs the Python script and reads its answer |
+| `sec.rs` | Runs the Python scripts, one at a time, and reads their answers |
 
 ### Data and calculations
 
 | File | Job |
 |---|---|
-| `src/symbols.rs` | What Stocks and Fundamentals share: symbol search, the list of symbols, queues of requests |
+| `src/symbols.rs` | What Stocks, Fundamentals and ETFs share: symbol search, the list of symbols, queues of requests |
 | `src/reports.rs` | Which reports are in memory, on their way, or need a download |
 | `src/report.rs` | The kinds of report, where each comes from, and the table they all use |
 | `src/ratios.rs` | Margins, returns, growth, debt and price ratios |
+| `src/funds.rs` | The facts about a fund, and its yield |
+| `src/holdings.rs` | Filters holdings, and turns them into a list of stocks |
 | `src/splits.rs` | Puts old prices and per-share figures in terms of today's shares |
+| `src/pattern.rs` | Matches names with a search text such as `vanguard*bond` |
 | `src/series.rs` | Ranges, scaling and finding the nearest value of a series |
 | `src/plot.rs` | A set of plotted series, with its range, scaling and view |
 | `src/lists.rs`, `src/premade_lists.json` | What a list is, and the seven that come with the app |
@@ -210,8 +233,12 @@ shown, such as scroll positions, where the buttons are, and the comparison plot.
 | File | Job |
 |---|---|
 | `python/sec_reports.py` | Prints one company's reports as JSON |
-| `python/setup.sh` | Installs what that script needs into `python/.env` |
-| `python/requirements.txt` | The version of EdgarTools to use |
+| `python/sec_etf.py` | The same for a fund: facts, breakdown and holdings |
+| `python/sec_13f.py` | Searches for investment firms, and prints what one holds |
+| `python/sec_names.py` | Prints the names and tickers of all US funds and companies |
+| `python/sec_common.py` | What these scripts share |
+| `python/setup.sh` | Installs what the scripts need into `python/.env` |
+| `python/requirements.txt` | The versions of EdgarTools and pyarrow to use |
 | `build.rs` | Runs `setup.sh` during the build when it is needed |
 
 ## Design decisions
@@ -230,17 +257,29 @@ asks for at most ten a second. So the app:
   day's prices are out, which it takes to be 23:00 UTC on weekdays. SEC reports
   and exchange rates are good until the end of the day. Series in the FRED tab
   are not kept, and load again at each start;
+- asks before showing all stocks with `a` takes more than 20 downloads.
+  Hiding all stops those that have not begun;
 - updates prices only while the Stocks tab is open, and only for visible stocks;
 - drops the Tiingo requests that are waiting when its limit is reached, and does
   not repeat failed downloads by itself. `r` tries again;
-- leaves at least a second between two companies at the SEC.
+- asks the SEC for one thing at a time, with at least a second in between. What
+  funds and firms hold is good for seven days, as they report it once a quarter.
 
 If a download fails and there is an older copy, the app shows that and says how
 old it is.
 
+**Two symbol searches.** Tiingo only finds text without gaps, and returns 100
+names at most: "vanguard bond" finds nothing there. So a search with several
+words or a `*` goes through the SEC's lists of about 39,000 US funds and
+companies instead. The first such search after a start takes a second or two.
+Tiingo gets the rest: single words, and what the SEC's lists do not have.
+
+FRED finds whole words in titles. For a `*`, the app asks it for up to 1,000
+series that have the words, and shows the first 50 that match.
+
 **Python only for the SEC.** Companies use many different names for the same
 figure, and often do not report the fourth quarter separately. EdgarTools
-already handles that. The script runs as a separate program and prints JSON, so
+already handles that. The scripts run as separate programs and print JSON, so
 the Rust code does not depend on Python in any other way.
 
 **Splits.** After a 4-for-1 split, a share costs a quarter as much, which would
@@ -266,6 +305,34 @@ empty if a figure it needs is missing. For foreign companies, prices are
 converted to the currency of the reports, and the app allows for US-listed
 shares that stand for more or less than one ordinary share.
 
+**Funds.** Everything but the yield comes from filings: holdings from the
+quarterly portfolio report (N-PORT), costs and strategy from the prospectus, and
+how shares are created and redeemed from the yearly report (N-CEN). So:
+
+- Holdings are from the end of a quarter, up to several months ago.
+- Duration is worked out from how much the fund says its value would change if
+  interest rates did. Only funds with many bonds report that.
+- The yield is what the fund paid out in a year, divided by its last price, both
+  from Tiingo. It is not the 30-day SEC yield that funds advertise.
+- Filings do not say which sector a stock is in, so there is no such breakdown.
+- Trusts that hold gold or bitcoin, such as GLD, file no portfolio report.
+
+**13F reports.** Firms that manage over $100 million in US stocks list them every
+quarter, up to 45 days after its end. They leave out cash, most bonds, foreign
+shares and bets against a stock. In the tab:
+
+- A search by holding shows about a hundred firms that the SEC finds, in no
+  particular order. They are not the largest holders.
+- *Change* compares the number of shares with the quarter before. A stock split
+  shows up as a change too.
+- A saved list has up to 100 stocks and funds, the largest first, without
+  options. They start out hidden in Stocks, as each takes a request to Tiingo.
+
+**Lists.** Each list belongs to one tab. ETFs and Stocks share their symbols, so
+loading a list of funds replaces the funds, but leaves the companies alone.
+Loading a list for Stocks replaces both. Loading funds or firms downloads
+nothing until you open one.
+
 **Keys stay private.** Web addresses and API keys are removed from error messages
 before they are shown. Your email address goes only to the SEC.
 
@@ -273,11 +340,11 @@ before they are shown. Your email address goes only to the SEC.
 
 | Where | What |
 |---|---|
-| `~/.local/state/fred-tui/session.json` | Series, symbols and plot settings from the last run |
+| `~/.local/state/fred-tui/session.json` | Series, symbols, firms and plot settings from the last run |
 | `~/.local/state/fred-tui/lists.json` | Your own lists |
-| `fundamentals/<SYMBOL>/*.csv` | Prices and reports. Exchange rates are here too, under the currency |
+| `fundamentals/<SYMBOL>/*.csv` | Prices and reports. Exchange rates are here too, under the currency, and 13F reports under `CIK` and the firm's number |
 | `exports/fred-<date>-<time>.csv` | Exports, always with the real values |
-| `python/.env/` | Python for the SEC reports, and what EdgarTools has downloaded |
+| `python/.env/` | Python for the SEC scripts, and what EdgarTools has downloaded |
 
 The first two are the locations on Linux. The other three are in the project
 folder, and Git ignores them. All can be deleted while the app is closed: you

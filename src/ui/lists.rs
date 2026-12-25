@@ -24,7 +24,7 @@ use crate::{
 
 /// The keys to show at the bottom.
 pub const HINTS: &str =
-    "q quit · Enter load · a add to tab · S save list · d delete · Tab panel · F1-F4";
+    "q quit · Enter load · a add to tab · S save list · d delete · Tab panel · F1-F6";
 
 /// Draws the names on the left and the selected list on the right.
 pub fn draw(
@@ -119,12 +119,12 @@ fn draw_details(
 
     let focused = tab.focus == Focus::Table;
     let items = list.items();
-    let shown = if kind == Kind::Fred {
-        "● plotted ○ hidden"
-    } else {
-        "● plotted ○ not plotted"
+    let (shown, is_plotted) = match kind {
+        Kind::Fred => (" · ● plotted ○ hidden", true),
+        Kind::Stocks => (" · ● plotted ○ not plotted", true),
+        Kind::Etfs | Kind::Firms => ("", false),
     };
-    let title = format!(" {} · {shown} ", kind.count(items.len()));
+    let title = format!(" {}{shown} ", kind.count(items.len()));
     let block = panel(title, focused);
     shared.hits.table = block.inner(bottom);
     let width = usize::from(shared.hits.table.width);
@@ -139,7 +139,12 @@ fn draw_details(
             item.title.to_string()
         };
         ListItem::new(Line::from(vec![
-            Span::from(if item.plotted { "● " } else { "○ " }).cyan(),
+            Span::from(match (is_plotted, item.plotted) {
+                (false, _) => "  ",
+                (true, true) => "● ",
+                (true, false) => "○ ",
+            })
+            .cyan(),
             Span::from(format!("{:id_width$}", item.id)),
             Span::from(format!("  {title}")).gray(),
         ]))
@@ -154,7 +159,11 @@ pub fn draw_form(frame: &mut Frame, tab: &Lists, form: &SaveForm) {
         .area()
         .centered(Constraint::Max(76), Constraint::Length(10));
     frame.render_widget(Clear, area);
-    let title = format!(" Save what is in {} as a list ", form.list.kind().label());
+    let title = if form.from_holdings {
+        " Save holdings as a list for Stocks ".into()
+    } else {
+        format!(" Save what is in {} as a list ", form.list.kind().label())
+    };
     let block = panel(title, true);
     let inner = block.inner(area);
     frame.render_widget(block, area);

@@ -545,7 +545,7 @@ impl Fundamentals {
                 format!("Delete the saved CSV reports and prices for {id}? y = yes, any other key = no")
             }
             Deletion::All => {
-                "Delete the saved CSV reports and prices for ALL symbols? y = yes, any other key = no".into()
+                "Delete the saved CSV reports and prices for ALL symbols and firms? y = yes, any other key = no".into()
             }
         };
         self.confirming = Some(deletion);

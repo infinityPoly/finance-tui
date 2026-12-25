@@ -13,7 +13,7 @@ use ratatui::{
 };
 
 use crate::{
-    api::{Symbol, fred::SeriesMeta},
+    api::{Source, Symbol, fred::SeriesMeta},
     app::Shared,
     lists::{Content, List, ListedStock},
     nav::{Focus, SearchKey, clamp_selection, cycle, item_at, list_key, move_selection},
@@ -29,6 +29,10 @@ use crate::{
 /// The panels in the order that Tab goes through them.
 const ORDER: [Focus; 3] = [Focus::Search, Focus::Results, Focus::List];
 
+/// How many downloads showing all stocks may take without asking first. Tiingo
+/// allows 50 an hour.
+const MANY_DOWNLOADS: usize = 20;
+
 /// The state of the tab. The symbols are not in it, as Fundamentals uses them
 /// too.
 pub struct Stocks {
@@ -38,6 +42,9 @@ pub struct Stocks {
     pub list_state: ListState,
     /// When the plotted prices were downloaded, to notice newer ones.
     shown: HashMap<String, DateTime<Local>>,
+    /// While asking whether to show all stocks: the IDs of those that need no
+    /// download.
+    asking: Option<Vec<String>>,
 }
 
 // `..Plot::default()` below fills in all fields that are not named.
@@ -52,6 +59,7 @@ impl Default for Stocks {
             },
             list_state: ListState::default(),
             shown: HashMap::new(),
+            asking: None,
         }
     }
 }
@@ -153,7 +161,7 @@ impl Stocks {
         let Content::Stocks(stocks) = &list.content else {
             return;
         };
-        symbols.load(stocks.iter().map(|s| s.symbol.clone()).collect(), add);
+        symbols.load(stocks.iter().map(|s| s.symbol.clone()).collect(), |_| !add);
         if !add {
             self.plot.series.clear();
             self.shown.clear();
@@ -238,6 +246,7 @@ impl Stocks {
         }
         match key.code {
             KeyCode::Char('/') => self.focus = Focus::Search,
+            KeyCode::Char('a') => self.toggle_all(symbols, shared),
             KeyCode::Tab => self.focus = cycle(&ORDER, self.focus, 1),
             KeyCode::BackTab => self.focus = cycle(&ORDER, self.focus, -1),
             code if self.focus == Focus::Results => {
@@ -306,6 +315,101 @@ impl Stocks {
             self.forget(&id);
         }
         clamp_selection(&mut self.list_state, symbols.entries.len());
+    }
+
+    /// Hides all stocks, or shows all if none is showing. Hiding also stops
+    /// downloads that have not begun, and showing asks before it needs many.
+    fn toggle_all(&mut self, symbols: &mut Symbols, shared: &mut Shared) {
+        if self.plot.series.iter().any(|p| p.visible) {
+            for p in &mut self.plot.series {
+                p.visible = false;
+            }
+            let ids = self.plot.series.iter().map(|p| p.meta.id.clone());
+            symbols.stop_waiting(Source::Tiingo, &ids.collect::<Vec<_>>());
+            shared.status = "All stocks are hidden, a shows them".into();
+            return;
+        }
+        let ids: Vec<String> = symbols
+            .entries
+            .iter()
+            .map(|e| e.symbol.id.clone())
+            .collect();
+        if ids.is_empty() {
+            shared.status = "There are no stocks to show yet".into();
+            return;
+        }
+        let ready = ids
+            .iter()
+            .filter(|id| symbols.reports.is_ready(&prices(id), shared.today));
+        let ready: Vec<String> = ready.cloned().collect();
+        if ids.len() - ready.len() > MANY_DOWNLOADS && symbols.has(Source::Tiingo) {
+            self.asking = Some(ready);
+        } else {
+            self.show(&ids, symbols, shared);
+        }
+    }
+
+    /// The question about many downloads, while it waits for an answer.
+    pub fn question(&self, symbols: &Symbols) -> Option<String> {
+        let ready = self.asking.as_ref()?.len();
+        let missing = symbols.entries.len() - ready;
+        let only_ready = match ready {
+            0 => String::new(),
+            n => format!(", o = only {n} here"),
+        };
+        Some(format!(
+            "Download {missing} stocks? The limit is 50 an hour. y = yes{only_ready}, other = no"
+        ))
+    }
+
+    /// Whether the next key answers that question.
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// Handles the key that answers it.
+    pub fn on_answer(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
+        let ready = self.asking.take().unwrap_or_default();
+        match code {
+            KeyCode::Char('y') => {
+                let ids: Vec<String> = symbols
+                    .entries
+                    .iter()
+                    .map(|e| e.symbol.id.clone())
+                    .collect();
+                self.show(&ids, symbols, shared);
+            }
+            KeyCode::Char('o') if !ready.is_empty() => self.show(&ready, symbols, shared),
+            _ => shared.status = "Nothing changed".into(),
+        }
+    }
+
+    /// Plots these stocks, and tries failed downloads again. `update` then loads
+    /// the prices that are missing.
+    fn show(&mut self, ids: &[String], symbols: &mut Symbols, shared: &mut Shared) {
+        let mut failed = Vec::new();
+        for entry in symbols
+            .entries
+            .iter()
+            .filter(|e| ids.contains(&e.symbol.id))
+        {
+            match self.plot.get_mut(&entry.symbol.id) {
+                Some(p) => {
+                    p.visible = true;
+                    if p.data == Data::Failed {
+                        failed.push(prices(&entry.symbol.id));
+                    }
+                }
+                None => self.plot.add(meta(&entry.symbol), true, Data::Idle),
+            }
+        }
+        shared.status = match ids.len() {
+            1 => "Showing 1 stock, a hides it".into(),
+            n => format!("Showing {n} stocks, a hides them"),
+        };
+        if !failed.is_empty() {
+            symbols.fetch_reports(&failed, Fetch::Asked, shared);
+        }
     }
 
     /// `update` then loads the prices, if needed.

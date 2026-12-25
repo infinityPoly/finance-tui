@@ -10,9 +10,10 @@ use ratatui::{
 };
 
 use crate::{
-    api::{Failure, NewReports, Request, Response, Source, Symbol},
+    api::{Failure, NewReports, Request, Response, Source, Symbol, sec::NAMES_LIMIT},
     app::Shared,
     nav::{SearchBox, SearchKey, list_key},
+    pattern::Pattern,
     reports::{Download, Fetch, Key, Reports},
     store::reports::ReportStore,
     ui::widgets::RESULT_HEIGHT,
@@ -34,6 +35,8 @@ pub struct Symbols {
     pub entries: Vec<Entry>,
     pub reports: Reports,
     search_id: u64,
+    /// The text of the last search.
+    searched: String,
     queues: Vec<Queue>,
 }
 
@@ -54,6 +57,9 @@ pub struct Senders {
     pub sec: Option<Sender<Request>>,
     pub tiingo: Option<Sender<Request>>,
     pub fred: Option<Sender<Request>>,
+    pub etfs: Option<Sender<Request>>,
+    pub firms: Option<Sender<Request>>,
+    pub names: Option<Sender<Request>>,
 }
 
 impl Symbols {
@@ -66,6 +72,7 @@ impl Symbols {
             entries: Vec::new(),
             reports: Reports::new(store),
             search_id: 0,
+            searched: String::new(),
             queues: Source::ALL
                 .map(|source| Queue {
                     source,
@@ -73,6 +80,9 @@ impl Symbols {
                         Source::Sec => senders.sec.take(),
                         Source::Tiingo => senders.tiingo.take(),
                         Source::Fred => senders.fred.take(),
+                        Source::SecEtf => senders.etfs.take(),
+                        Source::Sec13f => senders.firms.take(),
+                        Source::SecNames => senders.names.take(),
                     },
                     waiting: VecDeque::new(),
                     in_flight: false,
@@ -92,15 +102,16 @@ impl Symbols {
             .collect();
     }
 
-    /// Lists these symbols, instead of the ones there or added to them.
-    /// They are kept for the next run.
-    pub fn load(&mut self, wanted: Vec<Symbol>, add: bool) {
-        if !add {
-            let entries = std::mem::take(&mut self.entries);
-            for Entry { symbol, .. } in entries {
-                if wanted.iter().all(|w| w.id != symbol.id) {
-                    self.stop_reports(Some(&symbol.id));
-                }
+    /// Lists these symbols, instead of those that `replaces` picks. They are
+    /// kept for the next run.
+    pub fn load(&mut self, wanted: Vec<Symbol>, replaces: impl Fn(&Symbol) -> bool) {
+        let entries = std::mem::take(&mut self.entries);
+        // `partition` puts those for which this is true in the first list.
+        let (old, kept): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| replaces(&e.symbol));
+        self.entries = kept;
+        for Entry { symbol, .. } in old {
+            if wanted.iter().all(|w| w.id != symbol.id) {
+                self.stop_reports(Some(&symbol.id));
             }
         }
         for symbol in wanted {
@@ -114,9 +125,9 @@ impl Symbols {
         }
     }
 
-    /// Marks all symbols as saved.
-    pub fn keep_all(&mut self) {
-        for entry in &mut self.entries {
+    /// Marks the symbols that `wanted` picks as saved.
+    pub fn keep(&mut self, wanted: impl Fn(&Symbol) -> bool) {
+        for entry in self.entries.iter_mut().filter(|e| wanted(&e.symbol)) {
             entry.saved = true;
         }
     }
@@ -144,7 +155,7 @@ impl Symbols {
     }
 
     /// Queues a request. Returns whether it could.
-    fn send(&mut self, source: Source, request: Request, shared: &mut Shared) -> bool {
+    pub fn send(&mut self, source: Source, request: Request, shared: &mut Shared) -> bool {
         if !self.has(source) {
             shared.status = source.setup().into();
             return false;
@@ -240,6 +251,21 @@ impl Symbols {
         }
     }
 
+    /// Drops the requests for these symbols that still wait to be sent to a
+    /// source. One that is on its way goes on.
+    pub fn stop_waiting(&mut self, source: Source, ids: &[String]) {
+        let reports = &mut self.reports;
+        for queue in self.queues.iter_mut().filter(|q| q.source == source) {
+            queue.waiting.retain(|request| match request {
+                Request::Reports { symbol } if ids.contains(symbol) => {
+                    reports.stop(&(symbol.clone(), source));
+                    false
+                }
+                _ => true,
+            });
+        }
+    }
+
     /// Forgets reports, for one symbol or all, and stops getting more.
     pub fn stop_reports(&mut self, symbol: Option<&str>) {
         self.reports.forget(symbol);
@@ -261,23 +287,34 @@ impl Symbols {
                 return SearchKey::Edited;
             }
             self.search_id += 1;
-            if self.send(
-                Source::Tiingo,
-                Request::Search {
-                    id: self.search_id,
-                    text: text.clone(),
-                },
-                shared,
-            ) {
-                shared.status = format!("Searching for \"{text}\"...");
-            }
+            shared.status = format!("Searching for \"{text}\"...");
+            // Tiingo only finds text without gaps, and at most 100 names.
+            let has_gaps = Pattern::new(&text).has_gaps();
+            let source = if has_gaps && self.has(Source::SecNames) {
+                Source::SecNames
+            } else {
+                Source::Tiingo
+            };
+            self.searched = text;
+            self.send_search(source, shared);
         }
         result
     }
 
-    /// Shows the results of a search, or why it failed.
+    /// Asks a source for the text that was last searched.
+    fn send_search(&mut self, source: Source, shared: &mut Shared) -> bool {
+        let request = Request::Search {
+            id: self.search_id,
+            text: self.searched.clone(),
+        };
+        self.send(source, request, shared)
+    }
+
+    /// Shows the results of a search, or why it failed. If the SEC's lists do
+    /// not have it, Tiingo may.
     pub fn on_search(
         &mut self,
+        source: Source,
         id: u64,
         result: Result<Vec<Symbol>, Failure>,
         shared: &mut Shared,
@@ -285,10 +322,21 @@ impl Symbols {
         if id != self.search_id {
             return; // replaced by a newer search
         }
+        let is_empty = result.as_ref().map_or(true, Vec::is_empty);
+        if source == Source::SecNames
+            && is_empty
+            && self.has(Source::Tiingo)
+            && self.send_search(Source::Tiingo, shared)
+        {
+            return;
+        }
         match result {
             Ok(results) => {
                 shared.status = match results.len() {
-                    0 => format!("No symbols found for \"{}\"", self.search.query),
+                    0 => format!("No symbols found for \"{}\"", self.searched),
+                    NAMES_LIMIT => {
+                        format!("The first {NAMES_LIMIT} results; add a word to find fewer")
+                    }
                     n => format!("{n} results. Enter adds one to Symbols, w also saves it"),
                 };
                 self.results_state = ListState::default();

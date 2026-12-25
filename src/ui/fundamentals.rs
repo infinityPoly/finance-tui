@@ -36,13 +36,13 @@ const CELL_WIDTH: usize = 12;
 pub fn hints(tab: &Fundamentals) -> &'static str {
     match tab.focus {
         Focus::Search => {
-            "Enter search · Esc leave search · Ctrl+U clear · F1-F4 tabs · Ctrl+C quit"
+            "Enter search · Esc leave search · Ctrl+U clear · F1-F6 tabs · Ctrl+C quit"
         }
-        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F4 tabs",
+        Focus::Results => "q quit · / search · Enter add · w add and save · Tab panel · F1-F6 tabs",
         Focus::List => {
             "Enter open · ←→ +- fold · Space pick · c compare · d remove · D clear · x files"
         }
-        Focus::Table if tab.help.is_some() => "? or Esc close · ↑↓ term · Tab panel · F1-F4 tabs",
+        Focus::Table if tab.help.is_some() => "? or Esc close · ↑↓ term · Tab panel · F1-F6 tabs",
         Focus::Table if tab.comparing => {
             "? help · Esc back · ↑↓ field · c end · a year/qtr · 1-5 range · v view · s scale"
         }

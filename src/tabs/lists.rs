@@ -1,4 +1,4 @@
-//! The Lists tab: load a list into FRED or Stocks. Also the form that saves
+//! The Lists tab: load a list into the tab that it is for. Also the form that saves
 //! what is there as a list, which every tab can open.
 
 use std::path::PathBuf;
@@ -17,10 +17,12 @@ use crate::{
     store::{lists::Library, session::LoadedLists},
 };
 
-/// What FRED and Stocks hold right now, as lists without a name.
+/// What the tabs hold right now, as lists without a name.
 pub struct Current {
     pub fred: List,
     pub stocks: List,
+    pub etfs: List,
+    pub firms: List,
 }
 
 impl Current {
@@ -29,6 +31,8 @@ impl Current {
         match kind {
             Kind::Fred => &self.fred,
             Kind::Stocks => &self.stocks,
+            Kind::Etfs => &self.etfs,
+            Kind::Firms => &self.firms,
         }
     }
 }
@@ -59,6 +63,9 @@ pub struct SaveForm {
     pub name: SearchBox,
     pub description: SearchBox,
     pub on_description: bool,
+    /// Whether the list is made of holdings, and not of what a tab shows. Then
+    /// saving it does not make it the list of that tab.
+    pub from_holdings: bool,
 }
 
 /// What saving under a name would do.
@@ -136,10 +143,13 @@ impl Lists {
                 "Replace the unsaved {unsaved} in {}? y = yes, a = add to them, other = no",
                 list.kind().label()
             ),
-            Question::Clear { kind, unsaved } => format!(
-                "Clear the unsaved {unsaved} from {}? y = yes, other = no",
-                kind.label()
-            ),
+            Question::Clear { kind, unsaved } => {
+                let place = match kind {
+                    Kind::Etfs => "ETFs and Stocks", // which share them
+                    kind => kind.label(),
+                };
+                format!("Clear the unsaved {unsaved} from {place}? y = yes, other = no")
+            }
             Question::Delete {
                 name,
                 premade: true,
@@ -307,7 +317,8 @@ impl Lists {
         }
     }
 
-    /// Opens the form, filled in to overwrite the loaded list.
+    /// Opens the form, filled in to overwrite the loaded list. A list that has a
+    /// name already, as one made of holdings does, keeps that.
     pub fn open_form(&mut self, list: List, shared: &mut Shared) {
         let kind = list.kind();
         if list.items().is_empty() {
@@ -317,11 +328,17 @@ impl Lists {
         let text = |text: Option<&String>| SearchBox {
             query: text.cloned().unwrap_or_default(),
         };
-        let loaded = self.loaded(kind);
+        let from_holdings = !list.name.is_empty();
+        let loaded = if from_holdings {
+            Some(&list)
+        } else {
+            self.loaded(kind)
+        };
         self.form = Some(SaveForm {
             name: text(loaded.map(|l| &l.name)),
             description: text(loaded.map(|l| &l.description)),
             on_description: false,
+            from_holdings,
             list,
         });
     }
@@ -397,6 +414,10 @@ impl Lists {
         let position = self.library.all().iter().position(|l| l.is_called(&name));
         self.list_state.select(position);
         self.item_state = ListState::default();
+        if form.from_holdings {
+            shared.status += ". It is in the Lists tab (F1)";
+            return None;
+        }
         self.loaded.set(kind, Some(name));
         Some(kind)
     }

@@ -1,10 +1,11 @@
-//! Lists of FRED series or of stock symbols, to load all at once.
+//! Lists of FRED series, stock symbols, funds or investment firms, to load all
+//! at once.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     api::Symbol,
-    plot::View,
+    plot::{Plot, View},
     series::{Range, Scaling},
     store::session::SavedSeries,
 };
@@ -14,6 +15,11 @@ use crate::{
 pub enum Kind {
     Fred,
     Stocks,
+    /// Only funds. They are next to the companies in Stocks, but loading such a
+    /// list leaves the companies alone.
+    Etfs,
+    /// Investment firms, for the 13F tab.
+    Firms,
 }
 
 impl Kind {
@@ -22,6 +28,8 @@ impl Kind {
         match self {
             Kind::Fred => "FRED",
             Kind::Stocks => "Stocks",
+            Kind::Etfs => "ETFs",
+            Kind::Firms => "13F",
         }
     }
 
@@ -31,6 +39,10 @@ impl Kind {
             (Kind::Fred, _) => format!("{n} series"),
             (Kind::Stocks, 1) => "1 symbol".into(),
             (Kind::Stocks, _) => format!("{n} symbols"),
+            (Kind::Etfs, 1) => "1 fund".into(),
+            (Kind::Etfs, _) => format!("{n} funds"),
+            (Kind::Firms, 1) => "1 firm".into(),
+            (Kind::Firms, _) => format!("{n} firms"),
         }
     }
 }
@@ -43,14 +55,16 @@ pub struct ListedStock {
 }
 
 /// What a list holds. Each value of a Rust enum can carry data, so a list is
-/// either of series or of stocks, never of both.
+/// of one kind, never of several.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Content {
     Fred(Vec<SavedSeries>),
     Stocks(Vec<ListedStock>),
+    Etfs(Vec<Symbol>),
+    Firms(Vec<Symbol>),
 }
 
-/// A named set of series or stocks, and how to plot them. This is also the
+/// A named set of series, stocks, funds or firms, and how to plot them. This is also the
 /// format of the files with lists, as serde turns it into JSON.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct List {
@@ -72,15 +86,30 @@ pub struct Item<'a> {
 }
 
 impl List {
+    /// A list without a name, for what is not plotted.
+    pub fn unnamed(content: Content) -> Self {
+        let plot = Plot::default();
+        Self {
+            name: String::new(),
+            description: String::new(),
+            range: plot.selected_range,
+            scaling: plot.scaling,
+            view: plot.view,
+            content,
+        }
+    }
+
     /// Which tab the list belongs to.
     pub fn kind(&self) -> Kind {
         match self.content {
             Content::Fred(_) => Kind::Fred,
             Content::Stocks(_) => Kind::Stocks,
+            Content::Etfs(_) => Kind::Etfs,
+            Content::Firms(_) => Kind::Firms,
         }
     }
 
-    /// What is in the list, in one form for both kinds. The items borrow from
+    /// What is in the list, in one form for all kinds. The items borrow from
     /// the list instead of copying its text.
     pub fn items(&self) -> Vec<Item<'_>> {
         match &self.content {
@@ -98,6 +127,14 @@ impl List {
                     id: &s.symbol.id,
                     title: &s.symbol.name,
                     plotted: s.plotted,
+                })
+                .collect(),
+            Content::Etfs(symbols) | Content::Firms(symbols) => symbols
+                .iter()
+                .map(|s| Item {
+                    id: &s.id,
+                    title: &s.name,
+                    plotted: false,
                 })
                 .collect(),
         }

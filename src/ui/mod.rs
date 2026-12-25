@@ -1,9 +1,12 @@
 //! Drawing. Also records where things are, for mouse hit testing.
 
 pub mod chart;
+pub mod etfs;
+pub mod firms;
 pub mod format;
 mod fred;
 pub mod fundamentals;
+mod holdings;
 pub mod lists;
 mod plot_panel;
 mod stocks;
@@ -70,8 +73,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             fundamentals::draw(frame, shared, &mut app.fundamentals, &mut app.symbols, body),
             fundamentals::hints(&app.fundamentals),
         ),
+        Tab::Etfs => {
+            etfs::draw(frame, shared, &mut app.etfs, &mut app.symbols, body);
+            (None, etfs::hints(&app.etfs))
+        }
+        Tab::Firms => {
+            firms::draw(frame, shared, &mut app.firms, &app.symbols, body);
+            (None, firms::hints(&app.firms))
+        }
     };
-    let question = app.lists.question().map(|text| Line::from(text).yellow());
+    let question = app.lists.question();
+    let question = question.or_else(|| app.stocks.question(&app.symbols));
+    let question = question.map(|text| Line::from(text).yellow());
     let readout = question.or(readout);
     frame.render_widget(
         readout.unwrap_or_else(|| Line::from(app.shared.status.as_str())),
@@ -86,8 +99,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// Draws the tab bar, and notes where each tab is for the mouse.
 fn draw_tabs(frame: &mut Frame, app: &mut App, current: &Current, area: Rect) {
     let mut x = area.x;
+    // In a narrow terminal, leave out the blanks around the names.
+    let labels = Tab::ALL.map(|tab| tab.label().len() + 6);
+    let is_narrow = labels.iter().sum::<usize>() > usize::from(area.width);
     for (i, tab) in Tab::ALL.into_iter().enumerate() {
-        let label = format!(" F{} {} ", i + 1, tab.label());
+        let label = format!("F{} {}", i + 1, tab.label());
+        let label = if is_narrow {
+            label
+        } else {
+            format!(" {label} ")
+        };
         let rect = Rect::new(x, area.y, label.len() as u16, 1);
         let style = if tab == app.tab {
             Style::new().fg(Color::Black).bg(Color::Cyan)
