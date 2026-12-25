@@ -9,6 +9,7 @@
 // `app.rs`, and `mod api;` is the folder `api` with its `mod.rs`.
 mod api;
 mod app;
+mod assumptions;
 mod funds;
 mod holdings;
 mod lists;
@@ -25,6 +26,7 @@ mod symbols;
 mod tabs;
 mod terms;
 mod ui;
+mod valuation;
 
 use std::{
     io, panic,
@@ -161,7 +163,7 @@ fn run(
 
         // Handle everything that is waiting before drawing again, so fast
         // mouse movement cannot build up a backlog.
-        let mut wait = Duration::from_millis(50);
+        let mut wait: Duration = Duration::from_millis(50);
         while !app.quit && event::poll(wait)? {
             match event::read()? {
                 Event::Key(key) => app.on_key(key),

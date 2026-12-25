@@ -15,8 +15,9 @@ use super::{
 };
 use crate::{
     app::Shared,
-    holdings::Holdings,
+    holdings::{Holdings, symbol_in},
     report::{Table, number},
+    symbols::Symbols,
 };
 
 /// The narrowest that the names may get. Columns that do not fit are left out.
@@ -30,17 +31,29 @@ pub struct Column {
     pub width: usize,
 }
 
-/// Draws the rows that match the filter. Only makes those in view, as a table
-/// can have over ten thousand.
+/// What to show in a table of holdings.
+pub struct Contents<'a> {
+    pub table: &'a Table,
+    pub columns: &'a [Column],
+    /// To mark the holdings that are in the list of symbols.
+    pub symbols: &'a Symbols,
+}
+
+/// Draws the rows that match the filter, with a dot at those that are in
+/// Symbols. Only makes those in view, as a table can have over ten thousand.
 pub fn draw_holdings(
     frame: &mut Frame,
     shared: &mut Shared,
     holdings: &mut Holdings,
-    table: &Table,
-    columns: &[Column],
+    contents: Contents,
     focused: bool,
     area: Rect,
 ) {
+    let Contents {
+        table,
+        columns,
+        symbols,
+    } = contents;
     let rows = holdings.rows(table);
     let filter = &holdings.filter.query;
     let filter_height = u16::from(holdings.typing || !filter.is_empty());
@@ -62,8 +75,9 @@ pub fn draw_holdings(
     ]);
     frame.render_widget(line, filter_area);
 
-    // The first columns are the most important. One cell is for the scrollbar.
-    let width = usize::from(area.width).saturating_sub(1);
+    // The first columns are the most important. One cell is for the scrollbar,
+    // and two are for the dot.
+    let width = usize::from(area.width).saturating_sub(3);
     let mut name_width = width;
     let mut shown = Vec::new();
     for column in columns {
@@ -75,7 +89,7 @@ pub fn draw_holdings(
             shown.push((column, index));
         }
     }
-    let mut title = format!("{:name_width$}", "Name");
+    let mut title = format!("  {:name_width$}", "Name");
     for (column, _) in &shown {
         title += &format!(" {:>1$}", column.title, column.width);
     }
@@ -102,13 +116,18 @@ pub fn draw_holdings(
         .skip(offset)
         .take(height)
         .map(|(i, &row)| {
+            let listed = symbol_in(table, row)
+                .is_some_and(|symbol| symbols.entries.iter().any(|e| e.symbol.id == symbol.id));
             let row = &table.rows[row];
             let name = if focused && i == selected {
                 marquee(&row[0], name_width, step, active)
             } else {
                 row[0].chars().take(name_width).collect()
             };
-            let mut spans = vec![Span::from(format!("{name:name_width$}"))];
+            let mut spans = vec![
+                Span::from(if listed { "● " } else { "  " }).cyan(),
+                Span::from(format!("{name:name_width$}")),
+            ];
             for (column, index) in &shown {
                 let text = cell(column.field, &row[*index]);
                 let text: String = text.chars().take(column.width).collect();

@@ -12,7 +12,7 @@ use ratatui::{
 use super::{
     etfs::value,
     format::wrap,
-    holdings::{Column, draw_holdings},
+    holdings::{Column, Contents, draw_holdings},
     layout,
     widgets::{ResultRow, draw_list, draw_message, draw_results, draw_search, marquee, panel},
 };
@@ -68,7 +68,7 @@ pub fn hints(tab: &Firms) -> &'static str {
         }
         Focus::Results => "q quit · / search · Enter open · w keep · Tab panel · F1-F6 tabs",
         Focus::List => "Enter open · w keep · d remove · D clear all · S save list · / search",
-        Focus::Table => "f filter · S save holdings · r reload · ↑↓ scroll · Esc back · Tab panel",
+        Focus::Table => "Enter add/remove stock · f filter · S save holdings · r reload · Esc back",
     }
 }
 
@@ -146,8 +146,11 @@ pub fn draw(
         frame,
         shared,
         &mut tab.holdings,
-        table,
-        &COLUMNS,
+        Contents {
+            table,
+            columns: &COLUMNS,
+            symbols,
+        },
         focused,
         body,
     );

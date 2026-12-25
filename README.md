@@ -8,7 +8,7 @@ funds, and what investment firms hold. It is written in Rust with [ratatui](http
 | `F1` Lists | Loads ready-made or your own lists of series, stocks, funds and firms | – |
 | `F2` FRED | Searches economic series and plots them together or separately | [FRED](https://fred.stlouisfed.org) |
 | `F3` Stocks | Plots daily closing prices, adjusted for splits | [Tiingo](https://www.tiingo.com) |
-| `F4` Fundamentals | Shows a company's reports and ratios, and compares companies | [SEC EDGAR](https://www.sec.gov/edgar), Tiingo, FRED |
+| `F4` Fundamentals | Shows a company's reports, ratios and valuation, and compares companies | [SEC EDGAR](https://www.sec.gov/edgar), Tiingo, FRED |
 | `F5` ETFs | Shows what a fund costs, pays and holds, its duration, and how it works | SEC EDGAR, Tiingo |
 | `F6` 13F | Finds investment firms by name or by what they hold, and shows their holdings | SEC EDGAR |
 
@@ -100,11 +100,14 @@ as a space.
 | Stocks | `Enter` add a result, or plot and hide a stock; `a` hide all stocks, or show all if none is showing; `r` download again; `w` keep for next time; `d` remove |
 | Fundamentals, list | `Enter` open; `→` `←` expand and collapse one, `+` `-` all; `Space` pick for comparison; `w` keep; `d` remove; `x` delete its files, `X` those of all |
 | Fundamentals, report | `?` explain the terms; `↑` `↓` choose the field in the chart; `←` `→` move through periods; `a` annual or quarterly; `c` compare the picked stocks; `r` download again; `Esc` back |
-| ETFs | `Enter` open a fund; `1` overview, `2` breakdown, `3` holdings; `↑` `↓` choose a fact to explain it; `f` filter the holdings; `w` keep; `d` remove; `r` download again; `Esc` back |
-| 13F | `Enter` search, or open a firm; `f` filter the holdings; `w` keep; `d` remove; `r` download again; `Esc` back |
+| Fundamentals, DCF valuation | `t` required return; `g` growth; `i` all inputs; `v` fair values at other rates in place of the chart, or while comparing the view of the plot |
+| ETFs | `Enter` open a fund; `1` overview, `2` breakdown, `3` holdings; `↑` `↓` choose a fact to explain it; in the holdings, `Enter` or `Space` add a stock to Symbols or remove it, `f` filter; `w` keep; `d` remove; `r` download again; `Esc` back |
+| 13F | `Enter` search, or open a firm; in the holdings, `Enter` or `Space` add a stock or ETF to Symbols or remove it, `f` filter; `w` keep; `d` remove; `r` download again; `Esc` back |
 
 The mouse works too: click tabs, buttons and rows, use the wheel to scroll, and
-hover over a chart to read its values. Not every terminal passes on the mouse.
+hover over a chart to read its values. Point at a symbol or series in the list to
+make its line stand out: it gets thicker and the others dark. With separate charts,
+its chart also comes into view. Not every terminal passes on the mouse.
 
 ## How it fits together
 
@@ -188,7 +191,7 @@ shown, such as scroll positions, where the buttons are, and the comparison plot.
 | `holdings.rs` | The table of holdings in ETFs and 13F. Only makes the rows in view |
 | `terms.rs` | The explanations that `?` shows |
 | `plot_panel.rs` | The plot area with its buttons, for one chart or several |
-| `chart.rs` | One line chart, with axes and a crosshair for the mouse |
+| `chart.rs` | One line chart, with axes, a crosshair for the mouse, and thick lines for what stands out |
 | `widgets.rs` | Small shared pieces: panels, lists, search boxes, scrolling text |
 | `format.rs` | Numbers and field names as readable text |
 
@@ -209,8 +212,10 @@ shown, such as scroll positions, where the buttons are, and the comparison plot.
 | `src/reports.rs` | Which reports are in memory, on their way, or need a download |
 | `src/report.rs` | The kinds of report, where each comes from, and the table they all use |
 | `src/ratios.rs` | Margins, returns, growth, debt and price ratios |
+| `src/valuation.rs` | What a share may be worth (DCF), and what its price assumes |
+| `src/assumptions.rs` | The inputs of valuations that you can change, and their limits |
 | `src/funds.rs` | The facts about a fund, and its yield |
-| `src/holdings.rs` | Filters holdings, and turns them into a list of stocks |
+| `src/holdings.rs` | Filters holdings, and turns one into a symbol or all into a list of stocks |
 | `src/splits.rs` | Puts old prices and per-share figures in terms of today's shares |
 | `src/pattern.rs` | Matches names with a search text such as `vanguard*bond` |
 | `src/series.rs` | Ranges, scaling and finding the nearest value of a series |
@@ -262,8 +267,10 @@ asks for at most ten a second. So the app:
 - updates prices only while the Stocks tab is open, and only for visible stocks;
 - drops the Tiingo requests that are waiting when its limit is reached, and does
   not repeat failed downloads by itself. `r` tries again;
-- asks the SEC for one thing at a time, with at least a second in between. What
-  funds and firms hold is good for seven days, as they report it once a quarter.
+- asks the SEC for one thing at a time, with at least a second in between, and
+  sends it at most five requests a second. That leaves room for a second window
+  of the app. What funds and firms hold is good for seven days, as they report it
+  once a quarter.
 
 If a download fails and there is an older copy, the app shows that and says how
 old it is.
@@ -305,6 +312,35 @@ empty if a figure it needs is missing. For foreign companies, prices are
 converted to the currency of the reports, and the app allows for US-listed
 shares that stand for more or less than one ordinary share.
 
+**DCF valuation.** This adds up the cash that a company may bring its owners. Cash
+that comes later counts less. The *inverse* DCF finds the growth that would
+justify the price. Both are in one report, and no extra requests are needed.
+
+| Input | Unless you change it | You can set |
+|---|---|---|
+| Starting cash flow | Last four quarters, or the last fiscal year: operating cash flow minus capital expenditures and pay in shares | The average margin of five years with today's sales, or your own amount |
+| Growth, years 1–5 | Revenue growth over three or five years, whichever is lower, from 0 to 15%. 5% if unknown | -50 to 100% |
+| Growth after year 10 | 2.5% | 0 to 5% |
+| Required return | 9% | 3 to 30%, at least one point above the growth after year 10 |
+| Pay in shares | A cost | Ignored |
+
+- In years 6 to 10, growth moves in equal steps to the one after year 10.
+- The cash flow is after interest, so it belongs to the shareholders. Debt is
+  therefore not subtracted, and cash not added.
+- The first column is today at the last price. The others show what the same
+  method gave in the past. Your growth and your own amount only count for today.
+- If the last year brought no cash, the average margin of five years is used, and
+  the screen says so. If that is negative too, there is no value until you type
+  an amount.
+- While comparing, a change counts for all stocks compared. Growth and an own
+  amount are for one company, so set them in its own report. In the form, `A`
+  makes the return the one for all stocks without their own.
+- It says little about banks and insurers. The screen warns if a company reports
+  no current assets, as they do.
+
+A small change to the inputs changes the result a lot. Use it to see what a price
+assumes, and not as a price target.
+
 **Funds.** Everything but the yield comes from filings: holdings from the
 quarterly portfolio report (N-PORT), costs and strategy from the prospectus, and
 how shares are created and redeemed from the yearly report (N-CEN). So:
@@ -340,7 +376,7 @@ before they are shown. Your email address goes only to the SEC.
 
 | Where | What |
 |---|---|
-| `~/.local/state/fred-tui/session.json` | Series, symbols, firms and plot settings from the last run |
+| `~/.local/state/fred-tui/session.json` | Series, symbols, firms, plot settings and changed valuation inputs from the last run |
 | `~/.local/state/fred-tui/lists.json` | Your own lists |
 | `fundamentals/<SYMBOL>/*.csv` | Prices and reports. Exchange rates are here too, under the currency, and 13F reports under `CIK` and the firm's number |
 | `exports/fred-<date>-<time>.csv` | Exports, always with the real values |

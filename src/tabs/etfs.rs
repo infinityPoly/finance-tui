@@ -11,7 +11,7 @@ use crate::{
     api::Symbol,
     app::Shared,
     funds,
-    holdings::{Holdings, to_list},
+    holdings::{Holdings, symbol_in, to_list},
     lists::{Content, List},
     nav::{Focus, SearchKey, clamp_selection, cycle, item_at, list_key, move_selection},
     report::{Period, ReportKind, Table},
@@ -89,6 +89,28 @@ pub fn listed_funds(symbols: &Symbols) -> Vec<usize> {
 pub fn table<'a>(id: &str, kind: ReportKind, symbols: &'a Symbols) -> Option<&'a Table> {
     let loaded = symbols.reports.get(&(id.to_string(), kind))?;
     Some(loaded.report.table(Period::Annual))
+}
+
+/// Adds the selected holding of a fund or firm to Symbols, or removes it.
+pub fn toggle_holding(
+    holdings: &Holdings,
+    (id, kind): (&str, ReportKind),
+    symbols: &mut Symbols,
+    shared: &mut Shared,
+) {
+    let Some(table) = table(id, kind, symbols) else {
+        return;
+    };
+    let Some(row) = holdings.selected(table) else {
+        return;
+    };
+    match symbol_in(table, row) {
+        Some(symbol) => symbols.toggle(symbol, shared),
+        None => {
+            let name = &table.rows[row][0];
+            shared.status = format!("Cannot add {name}: not a stock or fund with a known ticker");
+        }
+    }
 }
 
 impl Etfs {
@@ -236,7 +258,7 @@ impl Etfs {
     }
 
     /// Handles a key on the right side.
-    fn on_table_key(&mut self, code: KeyCode, symbols: &Symbols, shared: &mut Shared) {
+    fn on_table_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let page = usize::from(shared.hits.table.height);
         let Some(id) = self.open.clone() else {
             self.focus = Focus::List;
@@ -251,6 +273,16 @@ impl Etfs {
                 let count =
                     table(&id, ReportKind::EtfBreakdown, symbols).map_or(0, |t| t.rows.len());
                 list_key(&mut self.breakdown_state, count, page, code)
+            }
+            Page::Holdings if matches!(code, KeyCode::Enter | KeyCode::Char(' ')) => {
+                let key = (id.as_str(), ReportKind::EtfHoldings);
+                toggle_holding(&self.holdings, key, symbols, shared);
+                self.drop_removed(symbols);
+                // The open fund may have moved in the list.
+                let mut funds = listed_funds(symbols).into_iter();
+                let open = funds.position(|i| symbols.entries[i].symbol.id == id);
+                self.list_state.select(open.or(self.list_state.selected()));
+                true
             }
             Page::Holdings => {
                 let table = self.holdings_table(symbols);

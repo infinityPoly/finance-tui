@@ -9,10 +9,12 @@ use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, Utc, Weekday
 
 use crate::{
     api::{NewReports, Source},
+    assumptions::{Assumptions, Valuations},
     ratios::{Inputs, compute},
     report::{Period, Report, ReportKind, Table},
     splits::{self, Split, adjust_table},
     store::reports::ReportStore,
+    valuation::{self, Valued},
 };
 
 /// Which report: the symbol and the kind. `type` gives a longer type a short
@@ -35,9 +37,9 @@ pub enum Fetch {
 /// A report in memory, and how fresh and complete it is.
 pub struct Loaded {
     pub report: Report,
-    /// When it was downloaded. For ratios, that of the oldest part.
+    /// When it was downloaded. If worked out, that of the oldest part.
     pub fetched: DateTime<Local>,
-    /// What some of the ratios lack.
+    /// What some of the worked out figures lack.
     pub missing: Option<&'static str>,
 }
 
@@ -49,6 +51,10 @@ pub struct Reports {
     /// With the reasons.
     failed: HashMap<Download, String>,
     store: ReportStore,
+    /// What the user changed about the valuations.
+    pub valuations: Valuations,
+    /// Today's valuations, with the assumptions that they were made with.
+    valued: HashMap<String, (Assumptions, Option<Valued>)>,
 }
 
 /// Closing prices are out by 23:00 UTC, which is 6 or 7 pm in New York.
@@ -71,6 +77,8 @@ impl Reports {
             loading: HashSet::new(),
             failed: HashMap::new(),
             store,
+            valuations: Valuations::default(),
+            valued: HashMap::new(),
         }
     }
 
@@ -83,7 +91,8 @@ impl Reports {
     pub fn is_loading(&self, (symbol, kind): &Key) -> bool {
         let mut sources = kind.sources().iter();
         sources.any(|source| self.loading.contains(&(symbol.clone(), *source)))
-            || (*kind == ReportKind::Ratios)
+            || kind
+                .is_calculated()
                 .then(|| self.rate_for(symbol))
                 .flatten()
                 .is_some_and(|rate| self.loading.contains(&rate))
@@ -145,7 +154,7 @@ impl Reports {
             for source in kind.sources() {
                 self.need((symbol.clone(), *source), fetch, today, &mut needed);
             }
-            if *kind == ReportKind::Ratios
+            if kind.is_calculated()
                 && let Some(rate) = self.rate_for(symbol)
             {
                 self.need(rate, fetch, today, &mut needed);
@@ -218,7 +227,7 @@ impl Reports {
         for (kind, (report, fetched)) in reports {
             self.insert(key(kind), report, fetched);
         }
-        self.update_ratios_with(&(symbol.clone(), *source));
+        self.calculate_with(&(symbol.clone(), *source));
     }
 
     /// Puts a report in memory, in place of an older one.
@@ -263,7 +272,7 @@ impl Reports {
                     }
                     self.insert((symbol.clone(), kind), report, Local::now());
                 }
-                self.update_ratios_with(&download);
+                self.calculate_with(&download);
                 Some(match problem {
                     None => format!("Loaded {what}"),
                     Some(error) => format!("Loaded {what}, but could not save it: {error:#}"),
@@ -284,23 +293,39 @@ impl Reports {
         }
     }
 
-    /// Works out again the ratios that use a download.
-    fn update_ratios_with(&mut self, download: &Download) {
+    /// Works out again what uses a download.
+    fn calculate_with(&mut self, download: &Download) {
         if download.1 != Source::Fred {
-            return self.update_ratios(&download.0);
+            return self.calculate(&download.0);
         }
         let symbols: HashSet<String> = self.loaded.keys().map(|(id, _)| id.clone()).collect();
         for symbol in symbols {
             if self.rate_for(&symbol).as_ref() == Some(download) {
-                self.update_ratios(&symbol);
+                self.calculate(&symbol);
             }
         }
     }
 
-    /// Works out a company's ratios again, once all its SEC reports are there.
-    /// Prices and exchange rates may be missing: then so are the ratios that
-    /// use them.
-    fn update_ratios(&mut self, symbol: &str) {
+    /// Today's valuation of a company, with what went into it.
+    pub fn valued(&self, symbol: &str) -> Option<&Valued> {
+        self.valued.get(symbol)?.1.as_ref()
+    }
+
+    /// Works out again the companies whose assumptions the user has changed.
+    pub fn revalue(&mut self) {
+        let changed = |(symbol, (used, _)): (&String, &(Assumptions, _))| {
+            (*used != self.valuations.of(symbol)).then(|| symbol.clone())
+        };
+        let changed: Vec<String> = self.valued.iter().filter_map(changed).collect();
+        for symbol in changed {
+            self.calculate(&symbol);
+        }
+    }
+
+    /// Works out a company's ratios and valuation again, once all its SEC
+    /// reports are there. Prices and exchange rates may be missing: then so are
+    /// the figures that use them.
+    fn calculate(&mut self, symbol: &str) {
         let get = |kind| self.loaded.get(&(symbol.to_string(), kind));
         let (Some(income), Some(balance), Some(cash_flow), Some(eps), Some(shares)) = (
             get(ReportKind::IncomeStatement),
@@ -326,7 +351,12 @@ impl Reports {
             prices: prices.map(|l| &l.report),
             rates: rates.map(|l| &l.report),
         };
-        let report = compute(&inputs);
+        let assumptions = self.valuations.of(symbol);
+        let (dcf, today) = valuation::compute(&inputs, &assumptions);
+        let calculated = [
+            (ReportKind::Ratios, compute(&inputs)),
+            (ReportKind::Dcf, dcf),
+        ];
         let fetched = prices.map_or(income.fetched, |p| p.fetched.min(income.fetched));
         let missing = if prices.is_none() {
             Some("prices missing")
@@ -337,16 +367,17 @@ impl Reports {
         } else {
             None
         };
-        // The file is only for the user: ratios are always worked out again.
-        let _ = self.store.save(symbol, ReportKind::Ratios, &report);
-        self.loaded.insert(
-            (symbol.to_string(), ReportKind::Ratios),
-            Loaded {
+        self.valued.insert(symbol.into(), (assumptions, today));
+        for (kind, report) in calculated {
+            // The file is only for the user: these are always worked out again.
+            let _ = self.store.save(symbol, kind, &report);
+            let loaded = Loaded {
                 report,
                 fetched,
                 missing,
-            },
-        );
+            };
+            self.loaded.insert((symbol.to_string(), kind), loaded);
+        }
     }
 
     /// Forgets a symbol, or all of them, but leaves the files.
@@ -355,6 +386,7 @@ impl Reports {
         self.loaded.retain(|(id, _), _| keep(id));
         self.loading.retain(|(id, _)| keep(id));
         self.failed.retain(|(id, _), _| keep(id));
+        self.valued.retain(|id, _| keep(id));
     }
 
     /// Deletes the files of a symbol, or of all, and returns how many.

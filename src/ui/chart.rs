@@ -9,7 +9,7 @@ use ratatui::{
     style::{Color, Style, Stylize},
     symbols::Marker,
     text::Line,
-    widgets::canvas::{Canvas, Line as CanvasLine, Points},
+    widgets::canvas::{Canvas, Context, Line as CanvasLine, Points},
 };
 
 use super::format::format_tick;
@@ -18,12 +18,20 @@ use crate::series::{min_max, x_to_date};
 /// Width of the y-axis label column, including one blank column.
 pub const GUTTER: u16 = 9;
 
+/// One line of a chart.
+pub struct ChartLine<'a> {
+    pub color: Color,
+    pub points: &'a [(f64, f64)],
+    /// Drawn thicker, and on top of the others.
+    pub thick: bool,
+}
+
 /// Draws lines with axes. If the mouse is in one of the plot's columns and
 /// inside `hover_area`, draws a crosshair and returns its x value.
 pub fn draw_chart(
     frame: &mut Frame,
     area: Rect,
-    lines: &[(Color, &[(f64, f64)])],
+    lines: &[ChartLine],
     [x0, x1]: [f64; 2],
     mouse: Option<Position>,
     hover_area: Rect,
@@ -40,7 +48,7 @@ pub fn draw_chart(
     let (lo, hi) = min_max(
         lines
             .iter()
-            .flat_map(|(_, points)| points.iter().map(|p| p.1)),
+            .flat_map(|line| line.points.iter().map(|p| p.1)),
     )?;
     let pad = if hi > lo {
         (hi - lo) * 0.05
@@ -48,28 +56,26 @@ pub fn draw_chart(
         (hi.abs() * 0.05).max(1.0)
     };
     let (y0, y1) = (lo - pad, hi + pad);
+    let dot_x = (x1 - x0) / f64::from(plot.width * 2);
+    let dot_y = (y1 - y0) / f64::from(plot.height * 4);
 
     let canvas = Canvas::default()
         .marker(Marker::Braille)
         .x_bounds([x0, x1])
         .y_bounds([y0, y1])
         .paint(|ctx| {
-            for (color, points) in lines {
-                if let [point] = points {
-                    ctx.draw(&Points {
-                        coords: &[*point],
-                        color: *color,
-                    });
-                }
-                for pair in points.windows(2) {
-                    ctx.draw(&CanvasLine {
-                        x1: pair[0].0,
-                        y1: pair[0].1,
-                        x2: pair[1].0,
-                        y2: pair[1].1,
-                        color: *color,
-                    });
-                }
+            for line in lines.iter().filter(|line| !line.thick) {
+                draw_line(ctx, line, 0.0, 0.0);
+            }
+            // A character has one colour, so in a new layer the thick line
+            // replaces what it crosses instead of mixing with it.
+            ctx.layer();
+            for line in lines.iter().filter(|line| line.thick) {
+                // Again one dot to the right and one dot up: thicker both where
+                // the line is steep and where it is flat.
+                draw_line(ctx, line, 0.0, 0.0);
+                draw_line(ctx, line, dot_x, 0.0);
+                draw_line(ctx, line, 0.0, dot_y);
             }
         });
     frame.render_widget(canvas, plot);
@@ -121,6 +127,25 @@ pub fn draw_chart(
     }
     let fraction = f64::from(mouse.x - plot.x) / f64::from(plot.width - 1);
     Some(x0 + fraction * (x1 - x0))
+}
+
+/// Draws the points of a line and joins them, moved by `dx` and `dy`.
+fn draw_line(ctx: &mut Context, line: &ChartLine, dx: f64, dy: f64) {
+    if let [(x, y)] = line.points {
+        ctx.draw(&Points {
+            coords: &[(x + dx, y + dy)],
+            color: line.color,
+        });
+    }
+    for pair in line.points.windows(2) {
+        ctx.draw(&CanvasLine {
+            x1: pair[0].0 + dx,
+            y1: pair[0].1 + dy,
+            x2: pair[1].0 + dx,
+            y2: pair[1].1 + dy,
+            color: line.color,
+        });
+    }
 }
 
 /// Writes a symbol unless part of a data line is already there.

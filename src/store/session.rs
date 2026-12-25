@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::write_atomically;
 use crate::{
     api::{Symbol, fred::SeriesMeta},
+    assumptions::Valuations,
     lists::Kind,
     plot::View,
     series::{Range, Scaling},
@@ -36,6 +37,9 @@ pub struct Session {
     /// Investment firms kept in the 13F tab.
     #[serde(default)]
     pub firms: Vec<Symbol>,
+    /// What the user changed about the valuations of companies.
+    #[serde(default)]
+    pub valuations: Valuations,
 }
 
 /// Names of the lists that were last loaded into each tab, or saved from it.
@@ -145,6 +149,12 @@ mod tests {
                 firms: None,
             },
             firms: Vec::new(),
+            valuations: {
+                let mut valuations = Valuations::default();
+                let input = crate::assumptions::Input::Return;
+                valuations.set(&["IBM".into()], input, "8.5").unwrap();
+                valuations
+            },
         };
         save(&path, &session).unwrap();
         assert_eq!(load(&path).unwrap(), Some(session));
@@ -160,6 +170,7 @@ mod tests {
         let session: Session = serde_json::from_str(old).unwrap();
         assert_eq!(session.series[0].meta.id, "GDP");
         assert!(session.stocks.is_none());
+        assert_eq!(session.valuations, Valuations::default());
     }
 
     /// Fields that no longer exist are ignored.

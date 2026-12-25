@@ -74,6 +74,8 @@ CASH_FLOW = {
         # Together with software and the like, as Sony reports it.
         "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwill"
         "InvestmentPropertyAndOtherNoncurrentAssets",
+        # Eli Lilly's name for all of it.
+        "PaymentsToAcquireOtherPropertyPlantAndEquipment",
     ],
     "depreciationAndAmortization": [
         "DepreciationDepletionAndAmortization",

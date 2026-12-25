@@ -19,6 +19,8 @@ pub enum ReportKind {
     Splits,
     /// Worked out from other reports, not downloaded.
     Ratios,
+    /// What a share may be worth, and what its price assumes. Worked out too.
+    Dcf,
     /// Daily closing prices, shown in the Stocks tab.
     Prices,
     /// What a dollar costs in a currency, for the ratios of foreign companies.
@@ -53,7 +55,7 @@ pub const OLD_FILES: [&str; 5] = [
 
 impl ReportKind {
     /// The reports to list in the Fundamentals tab, in order.
-    pub const LISTED: [ReportKind; 8] = [
+    pub const LISTED: [ReportKind; 9] = [
         ReportKind::IncomeStatement,
         ReportKind::BalanceSheet,
         ReportKind::CashFlow,
@@ -62,6 +64,7 @@ impl ReportKind {
         ReportKind::Dividends,
         ReportKind::Splits,
         ReportKind::Ratios,
+        ReportKind::Dcf,
     ];
 
     /// Those that other tabs show, or that only serve to work out others.
@@ -86,6 +89,7 @@ impl ReportKind {
             ReportKind::Dividends => "Dividends",
             ReportKind::Splits => "Splits",
             ReportKind::Ratios => "Ratios",
+            ReportKind::Dcf => "DCF valuation",
             ReportKind::Prices => "Closing prices",
             ReportKind::ExchangeRate => "Exchange rate",
             ReportKind::EtfFacts => "Fund facts",
@@ -104,7 +108,7 @@ impl ReportKind {
             }
             // Splits come with the prices. The ratios of foreign companies also
             // need an exchange rate: see `Reports::rate_for`.
-            ReportKind::Eps | ReportKind::Shares | ReportKind::Ratios => {
+            ReportKind::Eps | ReportKind::Shares | ReportKind::Ratios | ReportKind::Dcf => {
                 &[Source::Sec, Source::Tiingo]
             }
             ReportKind::Dividends | ReportKind::Splits | ReportKind::Prices => &[Source::Tiingo],
@@ -114,6 +118,12 @@ impl ReportKind {
             ReportKind::EtfBreakdown | ReportKind::EtfHoldings => &[Source::SecEtf],
             ReportKind::FirmFacts | ReportKind::FirmHoldings => &[Source::Sec13f],
         }
+    }
+
+    /// Whether the app works it out from other reports. Its figures can be
+    /// compared as they are, and foreign companies need an exchange rate.
+    pub fn is_calculated(self) -> bool {
+        matches!(self, ReportKind::Ratios | ReportKind::Dcf)
     }
 
     /// Whether the source's figures ignore later splits.
@@ -141,6 +151,7 @@ impl ReportKind {
             ReportKind::Dividends => &["dividends.csv"],
             ReportKind::Splits => &["splits.csv"],
             ReportKind::Ratios => &["ratios_annual.csv", "ratios_quarterly.csv"],
+            ReportKind::Dcf => &["dcf_annual.csv", "dcf_quarterly.csv"],
             ReportKind::Prices => &["prices.csv"],
             ReportKind::ExchangeRate => &["exchange_rate.csv"],
             ReportKind::EtfFacts => &["etf_facts.csv"],

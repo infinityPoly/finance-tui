@@ -11,17 +11,18 @@ use ratatui::{
 };
 
 use super::{
-    chart::draw_chart,
+    chart::{ChartLine, draw_chart},
     format::{format_compact, format_value, humanize},
     layout,
     plot_panel::{color, draw_plot_panel},
     terms::draw_terms,
+    valuation::{VALUES_HEIGHT, draw_form, draw_values, input_lines},
     widgets::{draw_list, draw_message, draw_symbol_search, marquee, panel, selection_style},
 };
 use crate::{
     api::Source,
     app::Shared,
-    nav::Focus,
+    nav::{Focus, item_at},
     report::{Period, ReportKind, Table, number},
     series::{date_to_x, nearest},
     symbols::Symbols,
@@ -43,6 +44,12 @@ pub fn hints(tab: &Fundamentals) -> &'static str {
             "Enter open · ←→ +- fold · Space pick · c compare · d remove · D clear · x files"
         }
         Focus::Table if tab.help.is_some() => "? or Esc close · ↑↓ term · Tab panel · F1-F6 tabs",
+        Focus::Table if tab.is_valuing() && tab.comparing => {
+            "? help · Esc back · ↑↓ field · c end · a year/qtr · t return · i inputs · v view"
+        }
+        Focus::Table if tab.is_valuing() => {
+            "? help · Esc back · ←→ dates · a qtr · t return · g growth · i inputs · v values"
+        }
         Focus::Table if tab.comparing => {
             "? help · Esc back · ↑↓ field · c end · a year/qtr · 1-5 range · v view · s scale"
         }
@@ -79,6 +86,9 @@ pub fn draw(
         let text = if tab.help.is_some() { "[x]" } else { "[?]" };
         frame.render_widget(Span::from(text).yellow().bold(), button);
         shared.hits.help = button;
+    }
+    if let Some(form) = &tab.form {
+        draw_form(frame, &symbols.reports, form);
     }
     readout
 }
@@ -212,7 +222,7 @@ fn draw_report(
         title += &format!(" · {missing}");
     }
     let source = match key.1 {
-        ReportKind::Ratios => "calculated",
+        kind if kind.is_calculated() => "calculated",
         kind => kind.sources()[0].name(),
     };
     title += &format!(" · {source}, {} ", loaded.fetched.date_naive());
@@ -221,18 +231,45 @@ fn draw_report(
     if table.rows.is_empty() {
         return draw_message(frame, inner, "Nothing reported");
     }
-    let chart_height = if inner.height >= 14 {
-        inner.height * 2 / 5
+    let shows_values = tab.shows_values && key.1 == ReportKind::Dcf;
+    let inner = if key.1 == ReportKind::Dcf {
+        let below = if shows_values { VALUES_HEIGHT } else { 6 };
+        draw_inputs(frame, symbols, std::slice::from_ref(&key.0), inner, below)
     } else {
-        0
+        inner
+    };
+    let chart_height = match inner.height {
+        height if shows_values && height < VALUES_HEIGHT + 4 => height, // no table
+        height if shows_values => VALUES_HEIGHT.max(height * 2 / 5),
+        height if height >= 14 => height * 2 / 5,
+        _ => 0,
     };
     let [table_area, chart_area] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(chart_height)]).areas(inner);
     draw_table(frame, shared, tab, &table, table_area);
-    if chart_height > 0 {
+    if shows_values {
+        draw_values(frame, symbols.reports.valued(&key.0), chart_area);
+    } else if chart_height > 0 {
         let field = tab.selected_field(symbols);
         draw_field_chart(frame, shared, field, &table, chart_area);
     }
+}
+
+/// Draws the inputs of a valuation at the top, but leaves at least the height
+/// `below` for the rest. Returns the area that is left.
+fn draw_inputs(
+    frame: &mut Frame,
+    symbols: &Symbols,
+    ids: &[String],
+    area: Rect,
+    below: u16,
+) -> Rect {
+    let mut lines = input_lines(&symbols.reports, ids, area.width);
+    lines.truncate(usize::from(area.height.saturating_sub(below)));
+    let [top, rest] =
+        Layout::vertical([Constraint::Length(lines.len() as u16), Constraint::Min(0)]).areas(area);
+    frame.render_widget(Paragraph::new(lines), top);
+    rest
 }
 
 /// Says whether per-share figures are in today's shares.
@@ -302,6 +339,11 @@ fn draw_comparison(
     let block = panel(title + " · latest values ", tab.focus == Focus::Table);
     let inner = block.inner(table_area);
     frame.render_widget(block, table_area);
+    let inner = if kind == ReportKind::Dcf {
+        draw_inputs(frame, symbols, &tab.compared, inner, 6)
+    } else {
+        inner
+    };
 
     // The latest row may be part of a year, so say when it is from.
     let headers: Vec<_> = tables
@@ -332,11 +374,20 @@ fn draw_comparison(
         (field, cells)
     });
     draw_grid(frame, shared, tab, headers, rows.collect(), inner);
+    let list = tab.rows(symbols);
+    let pointed = shared
+        .mouse
+        .and_then(|pos| item_at(shared.hits.list, pos, &tab.list_state, list.len(), 1))
+        .map(|i| match list[i] {
+            // A report counts as its symbol.
+            Row::Symbol(index) | Row::Report(index, _) => symbols.entries[index].symbol.id.as_str(),
+        });
     draw_plot_panel(
         frame,
         shared,
         &mut tab.plot,
         plot_area,
+        pointed,
         "No data for these stocks",
     )
 }
@@ -445,7 +496,11 @@ fn draw_field_chart(
             .map(|p| (date_to_x(p.date), p.value))
             .collect();
         let bounds = [date_to_x(first.date), date_to_x(last.date)];
-        let lines = [(Color::LightCyan, xy.as_slice())];
+        let lines = [ChartLine {
+            color: Color::LightCyan,
+            points: &xy,
+            thick: false,
+        }];
         let hover = draw_chart(frame, chart_area, &lines, bounds, shared.mouse, chart_area);
         if let Some(point) = hover.and_then(|x| nearest(&points, x)).or(Some(*last)) {
             title.push(Span::from(format!(

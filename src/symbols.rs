@@ -392,6 +392,25 @@ impl Symbols {
         }
     }
 
+    /// Adds a holding to the list, or removes it if it is there. It is kept for
+    /// the next run, as the user picked it one by one.
+    pub fn toggle(&mut self, symbol: Symbol, shared: &mut Shared) {
+        if let Some(index) = self.entries.iter().position(|e| e.symbol.id == symbol.id) {
+            self.remove(index, shared);
+            return;
+        }
+        let tabs = if symbol.is_equity() {
+            "Stocks and Fundamentals"
+        } else {
+            "Stocks and ETFs"
+        };
+        shared.status = format!("Added {} to {tabs}. Enter again removes it", symbol.id);
+        self.entries.push(Entry {
+            symbol,
+            saved: true,
+        });
+    }
+
     /// Takes a symbol off the list, together with its reports in memory.
     /// Returns it, so that the tabs can clean up too.
     pub fn remove(&mut self, index: usize, shared: &mut Shared) -> Option<Symbol> {

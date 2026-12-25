@@ -14,7 +14,12 @@ use super::{
     plot_panel::{color, draw_plot_panel},
     widgets::{ResultRow, draw_list, draw_results, draw_search, marquee, panel},
 };
-use crate::{app::Shared, nav::Focus, plot::Data, tabs::fred::Fred};
+use crate::{
+    app::Shared,
+    nav::{Focus, item_at},
+    plot::Data,
+    tabs::fred::Fred,
+};
 
 /// The keys to show at the bottom, for the panel with the focus.
 pub fn hints(fred: &Fred) -> &'static str {
@@ -65,7 +70,19 @@ pub fn draw(
     );
     draw_plotted(frame, shared, fred, list);
     let hint = "Search for a series and press Enter on a result to plot it";
-    draw_plot_panel(frame, shared, &mut fred.plot, main, hint)
+    let count = fred.plot.series.len();
+    let pointed = shared
+        .mouse
+        .and_then(|pos| item_at(shared.hits.list, pos, &fred.list_state, count, 1))
+        .map(|i| fred.plot.series[i].meta.id.clone());
+    draw_plot_panel(
+        frame,
+        shared,
+        &mut fred.plot,
+        main,
+        pointed.as_deref(),
+        hint,
+    )
 }
 
 /// Lists the plotted series in their colours, and says if one is hidden or

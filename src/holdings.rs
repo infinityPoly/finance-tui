@@ -1,5 +1,5 @@
 //! Tables of holdings, of a fund or of an investment firm: moving through them,
-//! filtering them, and turning them into a list of stocks.
+//! filtering them, and turning one or all of them into stocks to plot.
 //!
 //! Both kinds of table start with the columns name, ticker and percent, and
 //! have the largest holding first.
@@ -51,6 +51,11 @@ impl Holdings {
             .collect()
     }
 
+    /// The position in the table of the selected row.
+    pub fn selected(&self, table: &Table) -> Option<usize> {
+        self.rows(table).get(self.state.selected()?).copied()
+    }
+
     /// Handles a key while the user types a filter.
     pub fn on_filter_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Esc {
@@ -76,30 +81,50 @@ impl Holdings {
     }
 }
 
+/// The text of a row in the column with this name. Empty if there is no such
+/// column, as the tables of funds and of firms differ.
+fn text<'a>(table: &'a Table, row: usize, column: &str) -> &'a str {
+    let column = table.columns.iter().position(|c| c == column);
+    column.map_or("", |column| &table.rows[row][column])
+}
+
+/// The stock or fund in a row, to add it to Symbols. An option gives its stock.
+/// `None` for bonds, and for what has no known ticker.
+pub fn symbol_in(table: &Table, row: usize) -> Option<Symbol> {
+    let kind = text(table, row, "type");
+    // Tiingo writes BRK-B where others have BRK.B.
+    let id = text(table, row, "ticker").replace(['.', '/'], "-");
+    if id.is_empty() || kind == "Bonds" {
+        return None;
+    }
+    let is_fund = text(table, row, "security") == "ETF" || kind == "Other funds";
+    Some(Symbol {
+        id: id.to_uppercase(),
+        name: text(table, row, "name").into(),
+        kind: if is_fund { "ETF" } else { "Equity" }.into(),
+        region: "United States".into(),
+        currency: "USD".into(),
+    })
+}
+
 /// The largest stocks and funds in a table as a list for the Stocks tab. None of
 /// them is plotted, as each would take a request to Tiingo. Leaves out options,
 /// bonds, and what has been sold. `None` if nothing is left.
 pub fn to_list(table: &Table, name: &str, description: String) -> Option<List> {
-    let column = |name: &str| table.columns.iter().position(|c| c == name);
-    let (kind, change, security) = (column("type"), column("change"), column("security"));
     let mut stocks: Vec<ListedStock> = Vec::new();
-    for row in &table.rows {
-        let text = |column: Option<usize>| column.map_or("", |c| row[c].as_str());
-        // Tiingo writes BRK-B where others have BRK.B.
-        let id = row[1].replace(['.', '/'], "-").to_uppercase();
-        let is_other = matches!(text(kind), "Put" | "Call" | "Bonds") || text(change) == "sold";
-        if id.is_empty() || is_other || stocks.iter().any(|s| s.symbol.id == id) {
+    for row in 0..table.rows.len() {
+        let is_option = matches!(text(table, row, "type"), "Put" | "Call");
+        if is_option || text(table, row, "change") == "sold" {
             continue;
         }
-        let is_fund = text(security) == "ETF" || text(kind) == "Other funds";
+        let Some(symbol) = symbol_in(table, row) else {
+            continue;
+        };
+        if stocks.iter().any(|s| s.symbol.id == symbol.id) {
+            continue;
+        }
         stocks.push(ListedStock {
-            symbol: Symbol {
-                id,
-                name: row[0].clone(),
-                kind: if is_fund { "ETF" } else { "Equity" }.into(),
-                region: "United States".into(),
-                currency: "USD".into(),
-            },
+            symbol,
             plotted: false,
         });
         if stocks.len() == LIST_LIMIT {
@@ -144,6 +169,27 @@ mod tests {
         assert_eq!(holdings.rows(&table()), [2]);
         holdings.on_key(KeyCode::Esc, Some(&table()), 5);
         assert_eq!(holdings.rows(&table()).len(), 5);
+    }
+
+    /// Any row with a ticker gives its stock, but a bond or an unknown one does
+    /// not.
+    #[test]
+    fn a_single_holding_as_a_symbol() {
+        let mut table = table();
+        let id = |table: &Table, row| symbol_in(table, row).map(|s| s.id);
+        assert_eq!(id(&table, 1).as_deref(), Some("AAPL"));
+        assert_eq!(id(&table, 2).as_deref(), Some("BRK-B"));
+        assert_eq!(id(&table, 4).as_deref(), Some("NKE"));
+        table.rows[0][4] = "Bonds".into();
+        table.rows[1][1].clear();
+        assert_eq!((id(&table, 0), id(&table, 1)), (None, None));
+
+        // The selection counts among the rows that match the filter.
+        let mut holdings = Holdings::default();
+        holdings.restart("hathaway");
+        assert_eq!(holdings.selected(&table), Some(2));
+        holdings.restart("nothing like it");
+        assert_eq!(holdings.selected(&table), None);
     }
 
     /// Each stock once, without options and what was sold.

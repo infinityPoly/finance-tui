@@ -39,6 +39,12 @@ pub fn about(kind: ReportKind) -> &'static str {
              are converted to the currency of the reports. Price ratios are left out if it is \
              unknown how many shares one US-listed share stands for."
         }
+        ReportKind::Dcf => {
+            "What a share may be worth if its cash flow grows as assumed, and which growth its \
+             price assumes. The first column is today. A small change to the inputs changes the \
+             result a lot, so see it as a range and not as a price target. Press t, g or i to \
+             change them."
+        }
         ReportKind::Prices => "The price of a share at the end of each day.",
         ReportKind::ExchangeRate => "What one US dollar costs in another currency.",
         ReportKind::EtfFacts => {
@@ -204,6 +210,49 @@ pub fn explain(field: &str) -> Option<&'static str> {
         "price_to_free_cash_flow" => {
             "Market value divided by free cash flow. Like P/E, but with cash in place of profit."
         }
+
+        // Valuation
+        "fair_value_per_share" => {
+            "What a share is worth, in dollars, if the assumptions come true: all future cash \
+             flows, counted for less the later they come. Cash grows for ten years as assumed, \
+             and slowly after that."
+        }
+        "share_price" => "The closing price in dollars, in today's shares.",
+        "price_to_fair_value_pct" => {
+            "The price as a percentage of the fair value. Below 100, the share costs less than \
+             it is worth under these assumptions."
+        }
+        "implied_growth_pct" => {
+            "Inverse DCF: how fast the cash flow must grow in each of the first five years to \
+             justify the price. Compare it with past growth to see whether that is realistic. \
+             Empty if no growth from -50 to 100 would do."
+        }
+        "assumed_growth_pct" => {
+            "The growth used for years 1 to 5. In years 6 to 10 it moves to the one after year \
+             10. By default the lower of the two past growth rates, from 0 to 15, or 5 if \
+             unknown."
+        }
+        "revenue_growth_3_years_pct" => "How much revenue grew a year, over the last three years.",
+        "revenue_growth_5_years_pct" => "How much revenue grew a year, over the last five years.",
+        "implied_return_pct" => {
+            "The yearly return for those who buy at this price and keep the share, if the cash \
+             flow grows as assumed. Empty if it would be less than the growth after year 10 plus \
+             one point."
+        }
+        "required_return_pct" => {
+            "The yearly return that you ask for. Future cash is discounted at this rate, so a \
+             higher one gives a lower value."
+        }
+        "starting_cash_flow" => {
+            "The cash of one year that the forecast starts from, in the currency of the reports: \
+             operating cash flow minus capital expenditures and pay in shares. If the last \
+             twelve months brought none, a five-year average."
+        }
+        "value_after_year_10_pct" => {
+            "How much of the fair value comes from the years after the tenth. The higher, the \
+             more it depends on a distant future that nobody knows."
+        }
+
         // Facts about funds, from python/sec_etf.py and src/funds.rs.
         "expense_ratio_pct" => {
             "What the fund costs a year, in percent of what you have in it. It is taken out of \
@@ -294,14 +343,14 @@ pub fn explain(field: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ratios::COLUMNS;
+    use crate::{ratios::COLUMNS, valuation};
 
     /// Every ratio, and every field that the Python script gives, has an
     /// explanation.
     #[test]
     fn every_term_is_explained() {
         // The first column of the ratios is the date.
-        for column in &COLUMNS[1..] {
+        for column in COLUMNS[1..].iter().chain(&valuation::COLUMNS[1..]) {
             assert!(explain(column).is_some(), "{column}");
         }
         // Lines of the script such as `"netIncome": ["NetIncomeLoss"],`, and

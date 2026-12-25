@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 use super::{
-    chart::draw_chart,
+    chart::{ChartLine, draw_chart},
     format::format_value,
     widgets::{draw_message, panel},
 };
@@ -36,6 +36,21 @@ const PALETTE: [Color; 12] = [
     Color::Rgb(190, 135, 90),
     Color::Rgb(130, 150, 170),
 ];
+/// The same colours, but dark. The other series get these while one stands out.
+const FADED: [Color; PALETTE.len()] = [
+    Color::Rgb(40, 95, 95),
+    Color::Rgb(95, 90, 40),
+    Color::Rgb(95, 45, 95),
+    Color::Rgb(45, 95, 45),
+    Color::Rgb(105, 45, 45),
+    Color::Rgb(50, 60, 115),
+    Color::Rgb(95, 95, 95),
+    Color::Rgb(105, 70, 10),
+    Color::Rgb(0, 75, 60),
+    Color::Rgb(65, 50, 105),
+    Color::Rgb(85, 60, 40),
+    Color::Rgb(60, 70, 80),
+];
 /// Separate charts are never lower than this many rows. Those left over scroll.
 const MIN_CHART_HEIGHT: u16 = 7;
 
@@ -44,13 +59,49 @@ pub fn color(p: &Plotted) -> Color {
     PALETTE[p.color % PALETTE.len()]
 }
 
+/// How much a series stands out in the plot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// The mouse points at no series, so all look the same.
+    Plain,
+    /// The mouse points at this one in the list: a thick line.
+    Lit,
+    /// The mouse points at another one: a dark line.
+    Faded,
+}
+
+impl Look {
+    /// The look of the series at `index`, if the one at `lit` stands out.
+    fn of(index: usize, lit: Option<usize>) -> Self {
+        match lit {
+            None => Self::Plain,
+            Some(lit) if lit == index => Self::Lit,
+            Some(_) => Self::Faded,
+        }
+    }
+
+    /// The line to draw for a series with this look.
+    fn line<'a>(self, p: &Plotted, points: &'a [(f64, f64)]) -> ChartLine<'a> {
+        ChartLine {
+            color: match self {
+                Self::Faded => FADED[p.color % FADED.len()],
+                _ => color(p),
+            },
+            points,
+            thick: self == Self::Lit,
+        }
+    }
+}
+
 /// Returns the values under the mouse, if it is over the overlay plot.
-/// `empty_hint` is shown while nothing is plotted.
+/// `pointed` is the ID of the series that the mouse points at in the list. It
+/// stands out from the others. `empty_hint` is shown while nothing is plotted.
 pub fn draw_plot_panel(
     frame: &mut Frame,
     shared: &mut Shared,
     plot: &mut Plot,
     area: Rect,
+    pointed: Option<&str>,
     empty_hint: &str,
 ) -> Option<Line<'static>> {
     let (range, today, mouse) = (plot.selected_range, shared.today, shared.mouse);
@@ -60,6 +111,11 @@ pub fn draw_plot_panel(
         .filter(|p| p.visible && matches!(p.data, Data::Ready(_)))
         .map(|p| (p, range.slice(p.points_in(plot.view), today)))
         .collect();
+
+    // A hidden series has no line that could stand out.
+    let lit = visible
+        .iter()
+        .position(|(p, points)| pointed == Some(p.meta.id.as_str()) && !points.is_empty());
 
     let has_data = visible.iter().any(|(_, points)| !points.is_empty());
     let inner = Block::bordered().inner(area);
@@ -117,7 +173,8 @@ pub fn draw_plot_panel(
                 let lines: Vec<_> = visible
                     .iter()
                     .zip(&scaled)
-                    .map(|((p, _), points)| (color(p), points.as_slice()))
+                    .enumerate()
+                    .map(|(i, ((p, _), points))| Look::of(i, lit).line(p, points))
                     .collect();
                 let hover = draw_chart(frame, charts, &lines, x_bounds, mouse, charts);
                 readout = hover.map(|x| overlay_readout(x, &visible));
@@ -126,7 +183,12 @@ pub fn draw_plot_panel(
                 let per_page =
                     usize::from((charts.height / MIN_CHART_HEIGHT).max(1)).min(visible.len());
                 plot.chart_scroll = plot.chart_scroll.min(visible.len() - per_page);
-                let first = plot.chart_scroll;
+                let mut first = plot.chart_scroll;
+                if let Some(lit) = lit {
+                    // Bring its chart into view. `chart_scroll` stays as it is,
+                    // so the page comes back when the mouse leaves the list.
+                    first = first.clamp((lit + 1).saturating_sub(per_page), lit);
+                }
                 title = if per_page < visible.len() {
                     format!(
                         " {} · charts {}-{} of {} (PgUp/PgDn) ",
@@ -139,8 +201,9 @@ pub fn draw_plot_panel(
                     format!(" {} · separate charts ", range.label())
                 };
                 let areas = Layout::vertical(vec![Constraint::Fill(1); per_page]).split(charts);
-                for ((p, points), &chart) in visible[first..].iter().zip(areas.iter()) {
-                    draw_separate(frame, chart, p, points, x_bounds, mouse, charts);
+                for (i, &chart) in (first..).zip(areas.iter()) {
+                    let look = Look::of(i, lit);
+                    draw_separate(frame, chart, visible[i], look, x_bounds, mouse, charts);
                 }
             }
         }
@@ -192,8 +255,8 @@ fn overlay_readout(x: f64, visible: &[(&Plotted, &[Point])]) -> Line<'static> {
 fn draw_separate(
     frame: &mut Frame,
     area: Rect,
-    p: &Plotted,
-    points: &[Point],
+    (p, points): (&Plotted, &[Point]),
+    look: Look,
     x_bounds: [f64; 2],
     mouse: Option<Position>,
     hover_area: Rect,
@@ -214,7 +277,7 @@ fn draw_separate(
         let hover = draw_chart(
             frame,
             chart,
-            &[(color(p), &xy)],
+            &[look.line(p, &xy)],
             x_bounds,
             mouse,
             hover_area,
@@ -230,6 +293,9 @@ fn draw_separate(
                 Span::from(format!("  {}  {}", format_value(point.value), point.date)),
             );
         }
+    }
+    if look == Look::Faded {
+        spans = spans.into_iter().map(Stylize::dark_gray).collect();
     }
     frame.render_widget(Line::from(spans), title);
 }

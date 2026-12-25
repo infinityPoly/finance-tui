@@ -9,9 +9,11 @@ use ratatui::{
     widgets::ListState,
 };
 
+use super::inputs::InputForm;
 use crate::{
     api::fred::SeriesMeta,
     app::Shared,
+    assumptions::Input,
     nav::{Focus, SearchKey, clamp_selection, cycle, item_at, list_key, move_selection},
     plot::{Data, Plot},
     report::{Period, ReportKind, Table},
@@ -64,6 +66,10 @@ pub struct Fundamentals {
     plot_has_ratios: bool,
     /// Scroll position of the explained terms, while they are shown.
     pub help: Option<ListState>,
+    /// The open form for the inputs of a valuation.
+    pub form: Option<InputForm>,
+    /// Whether fair values at other rates take the place of the chart.
+    pub shows_values: bool,
     expanded: HashSet<String>,
     confirming: Option<Deletion>,
 }
@@ -87,6 +93,8 @@ impl Default for Fundamentals {
             other_scaling: Scaling::Raw,
             plot_has_ratios: false,
             help: None,
+            form: None,
+            shows_values: false,
             expanded: HashSet::new(),
             confirming: None,
         }
@@ -187,7 +195,7 @@ impl Fundamentals {
         let Some((_, kind)) = self.open.clone().filter(|_| self.comparing) else {
             return;
         };
-        if self.plot_has_ratios != (kind == ReportKind::Ratios) {
+        if self.plot_has_ratios != kind.is_calculated() {
             self.plot_has_ratios = !self.plot_has_ratios;
             std::mem::swap(&mut self.plot.scaling, &mut self.other_scaling);
         }
@@ -331,6 +339,13 @@ impl Fundamentals {
             KeyCode::Char('c') => self.toggle_comparing(symbols, shared),
             KeyCode::Char('r') => self.reload(symbols, shared),
             KeyCode::Char('X') => self.ask(Deletion::All, shared),
+            KeyCode::Char('t') => self.open_form(Some(Input::Return), shared),
+            KeyCode::Char('g') => self.open_form(Some(Input::Growth), shared),
+            KeyCode::Char('i') => self.open_form(None, shared),
+            KeyCode::Char('v') if self.is_valuing() => {
+                self.shows_values = !self.shows_values;
+                self.help = None;
+            }
             code => match self.focus {
                 Focus::Results => {
                     if let Some(index) = symbols.on_results_key(code, shared) {
@@ -492,6 +507,47 @@ impl Fundamentals {
         }
     }
 
+    /// Whether the right side is about the value of companies.
+    pub fn is_valuing(&self) -> bool {
+        let open = self.open.as_ref();
+        open.is_some_and(|(_, kind)| *kind == ReportKind::Dcf)
+    }
+
+    /// Opens the form for the inputs of the valuation on the right.
+    fn open_form(&mut self, input: Option<Input>, shared: &mut Shared) {
+        let open = self.open.as_ref().filter(|_| self.is_valuing());
+        let Some((id, _)) = open else {
+            shared.status = "Open a DCF valuation first, then t, g and i change its inputs".into();
+            return;
+        };
+        let symbols = if self.comparing {
+            self.compared.clone()
+        } else {
+            vec![id.clone()]
+        };
+        if self.comparing && input == Some(Input::Growth) {
+            shared.status = "Each stock has its own growth: press c, then g in its report".into();
+            return;
+        }
+        shared.status.clear();
+        self.form = Some(InputForm::new(symbols, self.comparing, input));
+    }
+
+    /// Whether the next key belongs to a question or to the form.
+    pub fn is_asking(&self) -> bool {
+        self.confirming.is_some() || self.form.is_some()
+    }
+
+    /// Handles a key for the open question or form.
+    pub fn on_answer(&mut self, key: KeyEvent, symbols: &mut Symbols, shared: &mut Shared) {
+        let Some(form) = &mut self.form else {
+            return self.on_confirm_key(key.code, symbols, shared);
+        };
+        if !form.on_key(key, &mut symbols.reports) {
+            self.form = None;
+        }
+    }
+
     /// Shows or hides what the terms of the open report mean.
     fn toggle_help(&mut self, shared: &mut Shared) {
         if self.help.take().is_some() {
@@ -551,13 +607,8 @@ impl Fundamentals {
         self.confirming = Some(deletion);
     }
 
-    /// Whether the next key answers that question.
-    pub fn is_confirming(&self) -> bool {
-        self.confirming.is_some()
-    }
-
     /// Deletes the files if the key was `y`, and does nothing for any other.
-    pub fn on_confirm_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
+    fn on_confirm_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
         let Some(deletion) = self.confirming.take() else {
             return;
         };

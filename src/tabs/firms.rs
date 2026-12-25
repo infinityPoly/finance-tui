@@ -17,7 +17,7 @@ use crate::{
     report::{ReportKind, Table},
     reports::Fetch,
     symbols::{Entry, Symbols},
-    tabs::etfs::table,
+    tabs::etfs::{table, toggle_holding},
     ui::widgets::RESULT_HEIGHT,
 };
 
@@ -332,7 +332,11 @@ impl Firms {
     }
 
     /// Handles a key in the holdings.
-    fn on_table_key(&mut self, code: KeyCode, symbols: &Symbols, shared: &mut Shared) {
+    fn on_table_key(&mut self, code: KeyCode, symbols: &mut Symbols, shared: &mut Shared) {
+        if let (KeyCode::Enter | KeyCode::Char(' '), Some(id)) = (code, &self.open) {
+            let key = (id.as_str(), ReportKind::FirmHoldings);
+            return toggle_holding(&self.holdings, key, symbols, shared);
+        }
         let page = usize::from(shared.hits.table.height);
         let used = self.open.is_some() && self.holdings.on_key(code, self.table(symbols), page);
         if !used && matches!(code, KeyCode::Esc | KeyCode::Left | KeyCode::Char('h')) {

@@ -6,7 +6,7 @@ use std::{
 };
 
 // ratatui: `TestBackend` is a terminal in memory, so tests can read the screen.
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, style::Color};
 
 use super::*;
 use crate::{
@@ -272,6 +272,32 @@ fn render(app: &mut App, width: u16, height: u16) -> String {
         .collect()
 }
 
+/// How many characters of the plot have each of these colours.
+fn count_colors(app: &mut App, colors: [Color; 4]) -> [usize; 4] {
+    let mut terminal = Terminal::new(TestBackend::new(140, 50)).unwrap();
+    terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+    let buffer = terminal.backend().buffer();
+    let plot = app.shared.hits.plot;
+    colors.map(|color| {
+        plot.positions()
+            .filter(|pos| buffer[*pos].fg == color)
+            .count()
+    })
+}
+
+/// Points the mouse at the first row of the tab's list that has this text.
+fn point_at(app: &mut App, needle: &str) {
+    let text = render(app, 140, 50);
+    let list = app.shared.hits.list;
+    let row = (list.top()..list.bottom()).find(|y| {
+        let line = text.lines().nth(usize::from(*y)).unwrap();
+        let row = line.chars().skip(list.x.into()).take(list.width.into());
+        row.collect::<String>().contains(needle)
+    });
+    let y = row.unwrap_or_else(|| panic!("{needle:?} is not in the list of\n{text}"));
+    mouse(app, MouseEventKind::Moved, list.x + 3, y);
+}
+
 /// Moves, clicks or scrolls the mouse at a position.
 fn mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
     app.on_mouse(MouseEvent {
@@ -460,6 +486,57 @@ mod fred_tab {
             plot.y + 3,
         );
         assert!(render(&mut t.app, 120, 30).contains("2024-06-01  AAA 7  BBB 2,000"));
+    }
+
+    /// The series that the mouse points at in the list is thicker, and the
+    /// others get dark. A hidden one has no line, so then nothing changes.
+    #[test]
+    fn pointing_at_a_series_makes_it_stand_out() {
+        let mut t = fred_with(&[A, B]);
+        // A and B, and their dark colours.
+        let colors = [
+            Color::LightCyan,
+            Color::LightYellow,
+            Color::Rgb(40, 95, 95),
+            Color::Rgb(95, 90, 40),
+        ];
+        let [a, b, dark_a, dark_b] = count_colors(&mut t.app, colors);
+        assert!(a > 0 && b > 0);
+        assert_eq!((dark_a, dark_b), (0, 0));
+
+        point_at(&mut t.app, "BBB");
+        let [lit_a, lit_b, dark_a, dark_b] = count_colors(&mut t.app, colors);
+        assert_eq!((lit_a, dark_b), (0, 0));
+        assert!(dark_a > 0 && lit_b >= b, "{lit_b} {b}");
+
+        point_at(&mut t.app, "AAA");
+        let [lit_a, lit_b, dark_a, dark_b] = count_colors(&mut t.app, colors);
+        assert_eq!((lit_b, dark_a), (0, 0));
+        assert!(dark_b > 0 && lit_a >= a, "{lit_a} {a}");
+
+        // Below the last row, and at a hidden series.
+        let list = t.app.shared.hits.list;
+        mouse(&mut t.app, MouseEventKind::Moved, list.x, list.bottom());
+        assert_eq!(count_colors(&mut t.app, colors), [a, b, 0, 0]);
+        t.app.fred.plot.series[1].visible = false;
+        point_at(&mut t.app, "BBB");
+        let [a, _, dark_a, _] = count_colors(&mut t.app, colors);
+        assert!(a > 0 && dark_a == 0);
+    }
+
+    /// Pointing at a series scrolls to its chart, but only for as long as the
+    /// mouse is there.
+    #[test]
+    fn pointing_brings_a_separate_chart_into_view() {
+        let mut t = fred_with(&[A, B]);
+        t.app.fred.plot.view = View::Separate;
+        assert!(render(&mut t.app, 120, 19).contains("charts 1-1 of 2"));
+        let list = t.app.shared.hits.list;
+        mouse(&mut t.app, MouseEventKind::Moved, list.x, list.y + 1);
+        let text = render(&mut t.app, 120, 19);
+        assert!(text.contains("charts 2-2 of 2"), "{text}");
+        mouse(&mut t.app, MouseEventKind::Moved, 0, 0);
+        assert!(render(&mut t.app, 120, 19).contains("charts 1-1 of 2"));
     }
 
     /// Clicks find the right button and row, also in a list that is scrolled.
@@ -1184,8 +1261,15 @@ mod fundamentals_tab {
             assert!(text.trim_end().ends_with(end), "{text}");
         }
         let mut tab = crate::tabs::fundamentals::Fundamentals::default();
-        for comparing in [false, true] {
+        let dcf = ("IBM".to_string(), ReportKind::Dcf);
+        for (comparing, open) in [
+            (false, None),
+            (true, None),
+            (false, Some(dcf.clone())),
+            (true, Some(dcf)),
+        ] {
             tab.comparing = comparing;
+            tab.open = open;
             for focus in [Focus::Search, Focus::Results, Focus::List, Focus::Table] {
                 tab.focus = focus;
                 let hint = ui::fundamentals::hints(&tab);
@@ -1353,6 +1437,195 @@ mod fundamentals_tab {
         Ok(reports)
     }
 
+    /// The made-up company with cash flows: 20 a year for 10 shares, or 5 after
+    /// the split.
+    fn valued(symbol: &str, source: Source) -> Result<NewReports, Failure> {
+        let mut reports = company(symbol, source)?;
+        for (kind, report) in &mut reports {
+            let new = match kind {
+                ReportKind::IncomeStatement => {
+                    sheet("fiscalDateEnding,totalRevenue", &["2025-12-31,100"])
+                }
+                ReportKind::BalanceSheet => sheet(
+                    "fiscalDateEnding,totalAssets,totalCurrentAssets",
+                    &["2025-12-31,9,5"],
+                ),
+                ReportKind::CashFlow => sheet(
+                    "fiscalDateEnding,operatingCashflow,capitalExpenditures,stockBasedCompensation",
+                    &["2025-12-31,40,10,10"],
+                ),
+                ReportKind::Shares => sheet(
+                    "fiscalDateEnding,filed,sharesDiluted",
+                    &["2025-12-31,2026-01-30,10"],
+                ),
+                _ => continue,
+            };
+            *report = new;
+        }
+        Ok(reports)
+    }
+
+    /// The fair value of today that the table shows.
+    fn fair_value(t: &Test, symbol: &str) -> String {
+        let key = (symbol.to_string(), ReportKind::Dcf);
+        let table = t.app.symbols.reports.table(&key, Period::Annual).unwrap();
+        table.rows[0][1].clone()
+    }
+
+    /// A valuation shows its inputs, and t, g and i change them. The changes
+    /// are there again after a restart.
+    #[test]
+    fn a_valuation_with_other_inputs() {
+        let dir = TempDir::new("dcf");
+        let mut t = symbols_open(Tab::Fundamentals, &dir.0);
+        t.app
+            .symbols
+            .entries
+            .iter_mut()
+            .for_each(|e| e.saved = true);
+        press(&mut t.app, KeyCode::Char('t'));
+        assert!(t.app.fundamentals.form.is_none(), "nothing to value yet");
+        open(&mut t, ReportKind::Dcf);
+        assert_eq!(
+            answer_all(&mut t, valued),
+            ibm(&[Source::Sec, Source::Tiingo])
+        );
+        let text = render(&mut t.app, 140, 50);
+        for shown in [
+            "Return 9% · Growth 5% · After year 10 2.5%",
+            "Cash flow 20 (last fiscal year)",
+            "Fair value per share",
+            "2026-02-10",
+            "Annual · calculated",
+        ] {
+            assert!(text.contains(shown), "{shown} {text}");
+        }
+        let at_first = fair_value(&t, "IBM");
+        // 20 a year for 20 shares today, growing by 5% and then less.
+        assert_eq!(at_first, "18.17");
+        assert!(dir.0.join("IBM/dcf_annual.csv").exists());
+
+        // Letters and digits go to the form, and Enter closes it.
+        press(&mut t.app, KeyCode::Char('t'));
+        type_text(&mut t.app, "q12");
+        press(&mut t.app, KeyCode::Enter);
+        assert!(!t.app.quit);
+        let text = render(&mut t.app, 140, 50);
+        assert!(text.contains("Type a percentage from 3 to 30"), "{text}");
+        for _ in 0..4 {
+            press(&mut t.app, KeyCode::Backspace);
+        }
+        type_text(&mut t.app, "12");
+        press(&mut t.app, KeyCode::Enter);
+        assert!(t.app.fundamentals.form.is_none());
+        assert!(render(&mut t.app, 140, 50).contains("Return 12%*"));
+        assert_ne!(fair_value(&t, "IBM"), at_first);
+
+        // Everything in one form, then the return for all.
+        press(&mut t.app, KeyCode::Char('i'));
+        press(&mut t.app, KeyCode::Down);
+        type_text(&mut t.app, "0");
+        for _ in 0..3 {
+            press(&mut t.app, KeyCode::Down);
+        }
+        type_text(&mut t.app, "1.2K");
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Char(' '));
+        press(&mut t.app, KeyCode::Char('A'));
+        let text = render(&mut t.app, 140, 50);
+        for shown in [
+            "Valuation of IBM",
+            "12% is now the return for all stocks",
+            "ignored*",
+            "1,200*",
+        ] {
+            assert!(text.contains(shown), "{shown} {text}");
+        }
+        press(&mut t.app, KeyCode::Esc);
+        let text = render(&mut t.app, 140, 50);
+        assert!(text.contains("Growth 0%*"), "{text}");
+        assert!(text.contains("Cash flow 1,200 (your own)*"), "{text}");
+        let changed = fair_value(&t, "IBM");
+
+        let mut t = setup(Some(t.app.session()), &dir.0);
+        t.app.open_tab(Tab::Fundamentals);
+        press(&mut t.app, KeyCode::Char('+'));
+        open(&mut t, ReportKind::Dcf);
+        assert_eq!(answer_all(&mut t, valued), []);
+        assert_eq!(fair_value(&t, "IBM"), changed);
+    }
+
+    /// v shows values for other rates, also where there is no room for both.
+    #[test]
+    fn fair_values_at_other_rates() {
+        let dir = TempDir::new("dcf_values");
+        let mut t = symbols_open(Tab::Fundamentals, &dir.0);
+        open(&mut t, ReportKind::Dcf);
+        answer_all(&mut t, valued);
+        press(&mut t.app, KeyCode::Char('v'));
+        for (width, height) in [(60, 17), (80, 24), (140, 50)] {
+            let text = render(&mut t.app, width, height);
+            for shown in ["8%", "10%", "1%", "9%", "18.17"] {
+                assert!(text.contains(shown), "{shown} {text}");
+            }
+            press(&mut t.app, KeyCode::Char('i'));
+            let text = render(&mut t.app, width, height);
+            assert!(text.contains("Esc close"), "{text}");
+            assert!(text.contains("A return for all stocks"), "{text}");
+            press(&mut t.app, KeyCode::Esc);
+        }
+        press(&mut t.app, KeyCode::Char('v'));
+        assert!(!render(&mut t.app, 140, 50).contains("growth ↓"));
+        // Other reports keep their chart.
+        press(&mut t.app, KeyCode::Char('v'));
+        open(&mut t, ReportKind::Ratios);
+        assert!(!render(&mut t.app, 140, 50).contains("growth ↓"));
+    }
+
+    /// While comparing, a change counts for all stocks, but growth is for each.
+    #[test]
+    fn valuations_side_by_side() {
+        let dir = TempDir::new("dcf_compare");
+        let mut t = symbols_open(Tab::Fundamentals, &dir.0);
+        t.app.symbols.entries.push(crate::symbols::Entry {
+            symbol: symbol("AAPL", "Equity"),
+            saved: true,
+        });
+        t.app.fundamentals.compared = vec!["IBM".into(), "AAPL".into()];
+        open(&mut t, ReportKind::Dcf);
+        press(&mut t.app, KeyCode::Char('c'));
+        answer_all(&mut t, valued);
+        let text = render(&mut t.app, 140, 50);
+        assert!(
+            text.contains("Return 9% · After year 10 2.5% · Cash flow latest"),
+            "{text}"
+        );
+        assert_eq!(fair_value(&t, "AAPL"), "18.17");
+
+        press(&mut t.app, KeyCode::Char('g'));
+        assert!(t.app.fundamentals.form.is_none());
+        press(&mut t.app, KeyCode::Char('t'));
+        type_text(&mut t.app, "10");
+        press(&mut t.app, KeyCode::Enter);
+        assert_ne!(fair_value(&t, "AAPL"), "18.17");
+        assert_eq!(fair_value(&t, "AAPL"), fair_value(&t, "IBM"));
+
+        // A change for one of them shows as a difference.
+        press(&mut t.app, KeyCode::Char('c'));
+        press(&mut t.app, KeyCode::Char('t'));
+        press(&mut t.app, KeyCode::Backspace);
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Char('c'));
+        let text = render(&mut t.app, 140, 50);
+        assert!(text.contains("Return differs*"), "{text}");
+        press(&mut t.app, KeyCode::Char('i'));
+        press(&mut t.app, KeyCode::Char('A'));
+        assert!(render(&mut t.app, 140, 50).contains("Type one first"));
+        for (width, height) in [(60, 17), (80, 24)] {
+            render(&mut t.app, width, height);
+        }
+    }
+
     /// The rate is asked for once the reports show which currency it is.
     #[test]
     fn foreign_companies_need_an_exchange_rate() {
@@ -1491,6 +1764,21 @@ mod fundamentals_tab {
         press(&mut t.app, KeyCode::Char('c'));
         assert!(render(&mut t.app, 140, 50).contains("loading"));
         assert_eq!(answer_all(&mut t, company).len(), 2);
+
+        // Pointing at a stock, or at one of its reports, makes it stand out.
+        let colors = [
+            Color::LightCyan,
+            Color::LightYellow,
+            Color::Rgb(40, 95, 95),
+            Color::Rgb(95, 90, 40),
+        ];
+        for row in ["AAPL", "IBM", "Balance sheet"] {
+            point_at(&mut t.app, row);
+            let shown = count_colors(&mut t.app, colors).map(|count| count > 0);
+            let ibm = row != "AAPL";
+            assert_eq!(shown, [ibm, !ibm, !ibm, ibm], "{row}");
+        }
+        mouse(&mut t.app, MouseEventKind::Moved, 0, 0);
 
         let text = render(&mut t.app, 140, 50);
         assert!(
@@ -1781,6 +2069,23 @@ mod etfs_tab {
         assert!(t.app.lists.loaded(Kind::Stocks).is_none());
     }
 
+    /// Enter in the holdings of a fund does the same, but only on that page.
+    #[test]
+    fn pick_a_holding_of_a_fund() {
+        let dir = TempDir::new("etf-pick");
+        let mut t = with_fund(&dir.0);
+        answer_all(&mut t, fund);
+        press(&mut t.app, KeyCode::Enter); // picks nothing in the overview
+        assert_eq!(t.app.symbols.entries.len(), 2);
+        press(&mut t.app, KeyCode::Char('3'));
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(t.app.symbols.entries.last().unwrap().symbol.id, "AAPL");
+        assert!(render(&mut t.app, 120, 40).contains("● Apple Inc"));
+        assert_eq!(t.app.etfs.open.as_deref(), Some("QQQ"));
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(t.app.symbols.entries.len(), 2);
+    }
+
     /// `D` removes the funds from all tabs after a question. The company and
     /// the files stay.
     #[test]
@@ -2010,6 +2315,52 @@ mod firms_tab {
         press(&mut next.app, KeyCode::Char('d'));
         assert!(next.app.firms.open.is_none());
         assert!(render(&mut next.app, 140, 40).contains("Search for a firm"));
+    }
+
+    /// Enter adds a single holding to Symbols, marks it, and takes it out again.
+    #[test]
+    fn pick_single_holdings() {
+        let dir = TempDir::new("firms-pick");
+        let mut t = setup(None, &dir.0);
+        search(&mut t);
+        press(&mut t.app, KeyCode::Enter);
+        press(&mut t.app, KeyCode::Enter); // nothing to pick yet
+        assert!(t.app.symbols.entries.is_empty());
+        answer_all(&mut t, report);
+
+        let ids = |t: &Test| -> Vec<String> {
+            let kept = t.app.session().symbols.into_iter();
+            kept.map(|s| format!("{} {}", s.id, s.kind)).collect()
+        };
+        press(&mut t.app, KeyCode::Enter); // Apple
+        assert_eq!(
+            t.app.shared.status,
+            "Added AAPL to Stocks and Fundamentals. Enter again removes it"
+        );
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Down);
+        press(&mut t.app, KeyCode::Char(' ')); // a fund
+        assert!(
+            t.app
+                .shared
+                .status
+                .starts_with("Added SPY to Stocks and ETFs")
+        );
+        assert_eq!(ids(&t), ["AAPL Equity", "SPY ETF"]);
+        let text = render(&mut t.app, 140, 40);
+        assert_eq!(text.matches("● APPLE INC").count(), 2, "also the option");
+        assert!(text.contains("● SPDR") && text.contains("  NIKE"), "{text}");
+
+        // The option stands for the same stock.
+        press(&mut t.app, KeyCode::Up);
+        press(&mut t.app, KeyCode::Enter);
+        assert_eq!(ids(&t), ["SPY ETF"]);
+        assert!(!render(&mut t.app, 140, 40).contains("● APPLE"));
+
+        // It is there to plot, but nothing is downloaded before that.
+        t.app.open_tab(Tab::Stocks);
+        assert!(render(&mut t.app, 140, 40).contains("SPY"));
+        assert_eq!(answer_all(&mut t, report), []);
     }
 
     /// `S` on the left saves the firms, and loading brings them back.

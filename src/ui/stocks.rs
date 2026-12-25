@@ -17,7 +17,7 @@ use super::{
 use crate::{
     api::Source,
     app::Shared,
-    nav::Focus,
+    nav::{Focus, item_at},
     plot::Data,
     symbols::Symbols,
     tabs::stocks::{Stocks, last_close},
@@ -54,7 +54,12 @@ pub fn draw(
     } else {
         "Press Enter on a symbol to load its prices"
     };
-    draw_plot_panel(frame, shared, &mut stocks.plot, main, hint)
+    let count = symbols.entries.len();
+    let pointed = shared
+        .mouse
+        .and_then(|pos| item_at(shared.hits.list, pos, &stocks.list_state, count, 1))
+        .map(|i| symbols.entries[i].symbol.id.as_str());
+    draw_plot_panel(frame, shared, &mut stocks.plot, main, pointed, hint)
 }
 
 /// Lists the symbols, with the last price of those that are plotted.

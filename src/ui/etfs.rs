@@ -11,7 +11,7 @@ use ratatui::{
 
 use super::{
     format::{format_compact, format_value, humanize, wrap},
-    holdings::{Column, draw_holdings},
+    holdings::{Column, Contents, draw_holdings},
     layout,
     widgets::{draw_list, draw_message, draw_symbol_search, marquee, panel},
 };
@@ -95,7 +95,7 @@ pub fn hints(tab: &Etfs) -> &'static str {
             "Enter open · 1-3 page · w keep · d remove · D clear all · S save list · / search"
         }
         Focus::Table if tab.page == Page::Holdings => {
-            "1-3 page · f filter · S save holdings · r reload · Esc back · Tab panel"
+            "1-3 page · Enter add/remove stock · f filter · S save holdings · Esc back"
         }
         Focus::Table => "1-3 page · ↑↓ select · S save holdings · r reload · Esc back",
     }
@@ -166,8 +166,11 @@ pub fn draw(
                 frame,
                 shared,
                 &mut tab.holdings,
-                holdings,
-                columns,
+                Contents {
+                    table: holdings,
+                    columns,
+                    symbols,
+                },
                 focused,
                 body,
             );

@@ -180,6 +180,7 @@ impl App {
         if let Some(session) = setup.session {
             app.fred.restore(&session, &mut app.shared);
             app.lists.loaded = session.lists;
+            app.symbols.reports.valuations = session.valuations;
             app.symbols.restore(session.symbols);
             app.fundamentals.restore(session.compared, &app.symbols);
             app.etfs.restore(&app.symbols);
@@ -206,6 +207,7 @@ impl App {
             compared: self.fundamentals.compared_and_saved(&self.symbols),
             lists: self.lists.loaded.clone(),
             firms: self.firms.saved(),
+            valuations: self.symbols.reports.valuations.clone(),
         }
     }
 
@@ -464,9 +466,9 @@ impl App {
                 .on_answer(key.code, &mut self.symbols, &mut self.shared);
             return self.update_stocks();
         }
-        if self.tab == Tab::Fundamentals && self.fundamentals.is_confirming() {
+        if self.tab == Tab::Fundamentals && self.fundamentals.is_asking() {
             self.fundamentals
-                .on_confirm_key(key.code, &mut self.symbols, &mut self.shared);
+                .on_answer(key, &mut self.symbols, &mut self.shared);
             return;
         }
         match key.code {
@@ -518,7 +520,7 @@ impl App {
         let pos = Position::new(mouse.column, mouse.row);
         self.shared.mouse = Some(pos);
         let asking = self.lists.form.is_some() || self.lists.is_asking() || self.stocks.is_asking();
-        if asking || (self.tab == Tab::Fundamentals && self.fundamentals.is_confirming()) {
+        if asking || (self.tab == Tab::Fundamentals && self.fundamentals.is_asking()) {
             return;
         }
         let shared = &mut self.shared;

@@ -34,9 +34,13 @@ const DATA_DIR: &str = "python/.env/data";
 /// How long to wait before giving up on a script. A fund's largest files can take
 /// half a minute.
 const TIMEOUT: Duration = Duration::from_secs(90);
-/// How long to wait between scripts. Each sends a few requests, and the SEC
-/// allows ten a second.
+/// How long to wait between scripts, so that the requests of one do not add to
+/// those of the next.
 const GAP: Duration = Duration::from_secs(1);
+/// The most requests that a script may send in a second. The SEC allows ten.
+/// Half of that leaves room for a second window of the app, as each has its own
+/// count.
+const PER_SECOND: &str = "5";
 
 /// What the scripts print: `{"error": ...}`, or the name of what was asked for
 /// and its contents.
@@ -233,20 +237,26 @@ fn fetch(source: Source, contact: &str, symbol: &str) -> Result<NewReports> {
     reports(answer)
 }
 
-/// Runs a script. The email address goes into its environment, from where
-/// EdgarTools takes it.
+/// Runs a script and reads its answer.
 fn ask(script: &str, arguments: &[&str], contact: &str) -> Result<Answer> {
     if !Path::new(PYTHON).exists() {
         bail!("Python is not set up; run cargo build and look at its warnings");
     }
     std::fs::create_dir_all(DATA_DIR)?;
+    parse(&run(command(script, arguments, contact)?, TIMEOUT)?)
+}
+
+/// The command that runs a script. EdgarTools takes the email address, the speed
+/// limit and its folder from the environment.
+fn command(script: &str, arguments: &[&str], contact: &str) -> Result<Command> {
     let mut command = Command::new(PYTHON);
     command
         .arg(Path::new(SCRIPTS).join(script))
         .args(arguments)
         .env("EDGAR_IDENTITY", contact)
+        .env("EDGAR_RATE_LIMIT_PER_SEC", PER_SECOND)
         .env("EDGAR_LOCAL_DATA_DIR", std::path::absolute(DATA_DIR)?);
-    parse(&run(command, TIMEOUT)?)
+    Ok(command)
 }
 
 /// Runs a program and returns its output, without touching the terminal.
@@ -320,6 +330,18 @@ fn reports(answer: Answer) -> Result<NewReports> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EdgarTools would send up to nine requests a second without the setting,
+    /// so two windows of the app could pass the SEC's limit of ten.
+    #[test]
+    fn scripts_stay_within_the_limit() {
+        let command = command("sec_etf.py", &["BND"], "contact").unwrap();
+        let limit = command
+            .get_envs()
+            .find(|(name, _)| *name == "EDGAR_RATE_LIMIT_PER_SEC")
+            .and_then(|(_, value)| value?.to_str()?.parse::<u32>().ok());
+        assert!(limit.is_some_and(|limit| limit * 2 <= 10), "{limit:?}");
+    }
 
     /// ETFs come first, and patterns may be in the ticker too.
     #[test]

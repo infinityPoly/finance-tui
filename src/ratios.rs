@@ -89,43 +89,11 @@ pub const COLUMNS: [&str; 22] = [
 /// Works out the annual and the quarterly table of ratios, with a row for each
 /// period of the income statement.
 pub fn compute(inputs: &Inputs) -> Report {
-    let splits = inputs.splits.as_deref();
-    let points = |report: Option<&Report>| {
-        report
-            .map(|r| r.table(Period::Annual).points(1))
-            .unwrap_or_default()
-    };
-    let (prices, rates) = (points(inputs.prices), points(inputs.rates));
-    let domestic = inputs.is_in_dollars();
-    // In the currency of the reports, to compare with the figures there.
-    let price_on = |date: NaiveDate| {
-        let price = price_at(&prices, splits?, date)?;
-        let rate = if domestic {
-            1.0
-        } else {
-            point_near(&rates, date, 10)?.value // published once a week
-        };
-        Some(price * rate)
-    };
+    let market = Market::new(inputs);
     let tables = [Period::Annual, Period::Quarterly].map(|period| {
-        let source = |table: Table| Source {
-            table,
-            trailing: period == Period::Quarterly,
-        };
-        let adjusted = |kind, report: &Report| {
-            let adjust = |splits| adjust_table(kind, report.table(period), splits);
-            source(splits.map(adjust).unwrap_or_default())
-        };
-        let company = Company {
-            income: source(inputs.income.table(period).clone()),
-            balance: source(inputs.balance.table(period).clone()),
-            cash_flow: source(inputs.cash_flow.table(period).clone()),
-            eps: adjusted(ReportKind::Eps, inputs.eps),
-            shares: adjusted(ReportKind::Shares, inputs.shares),
-            domestic,
-        };
+        let company = Company::new(inputs, period);
         let rows = company.income.table.rows.iter().map(|row| {
-            let price = row[0].parse().ok().and_then(price_on);
+            let price = row[0].parse().ok().and_then(|date| market.price_on(date));
             company.ratios(&row[0], price)
         });
         Table {
@@ -138,11 +106,55 @@ pub fn compute(inputs: &Inputs) -> Report {
     }
 }
 
+/// The prices of a company's shares, and what is needed to compare them with
+/// its reports.
+pub struct Market {
+    /// Unadjusted closing prices in dollars.
+    pub prices: Vec<Point>,
+    rates: Vec<Point>,
+    splits: Option<Vec<Split>>,
+    domestic: bool,
+}
+
+impl Market {
+    /// Reads the prices and exchange rates from their reports.
+    pub fn new(inputs: &Inputs) -> Self {
+        let points = |report: Option<&Report>| {
+            report
+                .map(|r| r.table(Period::Annual).points(1))
+                .unwrap_or_default()
+        };
+        Self {
+            prices: points(inputs.prices),
+            rates: points(inputs.rates),
+            splits: inputs.splits.clone(),
+            domestic: inputs.is_in_dollars(),
+        }
+    }
+
+    /// The price in dollars near a date, in today's shares.
+    pub fn dollars_on(&self, date: NaiveDate) -> Option<f64> {
+        price_at(&self.prices, self.splits.as_deref()?, date)
+    }
+
+    /// The same in the currency of the reports, to compare with the figures
+    /// there.
+    pub fn price_on(&self, date: NaiveDate) -> Option<f64> {
+        let rate = if self.domestic {
+            1.0
+        } else {
+            point_near(&self.rates, date, 10)?.value // published once a week
+        };
+        Some(self.dollars_on(date)? * rate)
+    }
+}
+
 /// A company's reports for one kind of period, ready for looking up figures.
-struct Company {
-    income: Source,
-    balance: Source,
-    cash_flow: Source,
+/// The DCF uses it too.
+pub struct Company {
+    pub income: Source,
+    pub balance: Source,
+    pub cash_flow: Source,
     eps: Source,
     shares: Source,
     /// Whether it reports in dollars.
@@ -150,6 +162,46 @@ struct Company {
 }
 
 impl Company {
+    /// Copies the tables, with everything per share in today's shares.
+    pub fn new(inputs: &Inputs, period: Period) -> Self {
+        let source = |table: Table| Source {
+            table,
+            trailing: period == Period::Quarterly,
+        };
+        let adjusted = |kind, report: &Report| {
+            let adjust = |splits: &Vec<Split>| adjust_table(kind, report.table(period), splits);
+            source(inputs.splits.as_ref().map(adjust).unwrap_or_default())
+        };
+        Self {
+            income: source(inputs.income.table(period).clone()),
+            balance: source(inputs.balance.table(period).clone()),
+            cash_flow: source(inputs.cash_flow.table(period).clone()),
+            eps: adjusted(ReportKind::Eps, inputs.eps),
+            shares: adjusted(ReportKind::Shares, inputs.shares),
+            domestic: inputs.is_in_dollars(),
+        }
+    }
+
+    /// Cash from the business minus investments, over the year to a date.
+    pub fn free_cash_flow(&self, date: &str) -> Option<f64> {
+        let operating = self.cash_flow.flow(date, "operatingCashflow")?;
+        let capital = self.cash_flow.flow(date, "capitalExpenditures")?;
+        Some(operating - capital.abs())
+    }
+
+    /// The price of one of the shares that a table counts, from that of a
+    /// listed one.
+    fn share_price(&self, counted_in: &Source, date: &str, price: Option<f64>) -> Option<f64> {
+        let row = &counted_in.table.rows[counted_in.row(date)?];
+        Some(price? / listed_share(&counted_in.table, row, self.domestic)?)
+    }
+
+    /// What all shares counted on a date cost together, at this price.
+    pub fn market_value(&self, date: &str, price: Option<f64>) -> Option<f64> {
+        let shares = self.shares.at(date, "sharesDiluted")?;
+        Some(self.share_price(&self.shares, date, price)? * shares)
+    }
+
     /// One row of the table: the date, then each ratio as text. Text is empty
     /// where a figure is missing. `price` is in the currency of the reports.
     fn ratios(&self, date: &str, price: Option<f64>) -> Vec<String> {
@@ -159,7 +211,7 @@ impl Company {
             cash_flow,
             eps: per_share,
             shares: share_counts,
-            domestic,
+            ..
         } = self;
         let revenue = income.flow(date, "totalRevenue");
         let net_income = income.flow(date, "netIncome");
@@ -168,21 +220,11 @@ impl Company {
         let current_liabilities = balance.at(date, "totalCurrentLiabilities");
         // A company without inventory may not report any.
         let inventory = balance.at(date, "inventory").unwrap_or(0.0);
-        let free_cash_flow = cash_flow
-            .flow(date, "operatingCashflow")
-            .zip(cash_flow.flow(date, "capitalExpenditures"))
-            .map(|(operating, capital)| operating - capital.abs());
+        let free_cash_flow = self.free_cash_flow(date);
         let dividends = cash_flow.flow(date, "dividendPayout").map(f64::abs);
         let eps = per_share.flow(date, "epsDiluted");
         let shares = share_counts.at(date, "sharesDiluted");
-        // The price of one of the shares that the reports count.
-        let share_price = |counted_in: &Source| {
-            let row = &counted_in.table.rows[counted_in.row(date)?];
-            Some(price? / listed_share(&counted_in.table, row, *domestic)?)
-        };
-        let market_value = share_price(share_counts)
-            .zip(shares)
-            .map(|(price, shares)| price * shares);
+        let market_value = self.market_value(date, price);
         let percent = |a: Option<f64>, b: Option<f64>| ratio(a, b).map(|r| r * 100.0);
 
         let values = [
@@ -209,7 +251,7 @@ impl Company {
             ratio(dividends, shares),
             percent(dividends, net_income),
             percent(dividends, market_value),
-            ratio(share_price(per_share), eps),
+            ratio(self.share_price(per_share, date, price), eps),
             ratio(market_value, revenue),
             ratio(market_value, equity),
             ratio(market_value, free_cash_flow),
@@ -275,10 +317,10 @@ fn price_at(closes: &[Point], splits: &[Split], date: NaiveDate) -> Option<f64> 
 }
 
 /// One report's table, with functions to look up its figures by date and field.
-struct Source {
-    table: Table,
+pub struct Source {
+    pub table: Table,
     /// Whether amounts over time cover the last four rows, not just one.
-    trailing: bool,
+    pub trailing: bool,
 }
 
 impl Source {
@@ -295,12 +337,12 @@ impl Source {
     }
 
     /// A balance on a date.
-    fn at(&self, date: &str, field: &str) -> Option<f64> {
+    pub fn at(&self, date: &str, field: &str) -> Option<f64> {
         self.value(self.row(date)?, field)
     }
 
     /// An amount over the year that ends on a date.
-    fn flow(&self, date: &str, field: &str) -> Option<f64> {
+    pub fn flow(&self, date: &str, field: &str) -> Option<f64> {
         self.flow_from(self.row(date)?, field)
     }
 
@@ -316,12 +358,13 @@ impl Source {
     }
 
     /// The amount in a row, or for quarters the sum of four rows. `None` if one
-    /// of the four is missing.
+    /// of the four is missing, or listed twice with dates a day apart.
     fn flow_from(&self, row: usize, field: &str) -> Option<f64> {
         if !self.trailing {
             return self.value(row, field);
         }
-        (self.days_between(row + 3, row)? <= 300).then_some(())?;
+        let days = self.days_between(row + 3, row)?;
+        (240..=300).contains(&days).then_some(())?;
         (row..row + 4).map(|row| self.value(row, field)).sum()
     }
 
@@ -543,6 +586,26 @@ mod tests {
         // That only matters where there is something to divide by.
         inputs.eps = &nothing;
         assert!(!inputs.lacks_listed_share());
+    }
+
+    /// Some files, such as Deere's, have a quarter twice. It must not count
+    /// twice.
+    #[test]
+    fn a_repeated_quarter_gives_no_yearly_sum() {
+        let source = |dates: [&str; 4]| Source {
+            table: table(
+                "date,cash",
+                &dates
+                    .map(|date| format!("{date},1"))
+                    .each_ref()
+                    .map(|s| s.as_str()),
+            ),
+            trailing: true,
+        };
+        let good = source(["2017-01-29", "2016-10-30", "2016-07-31", "2016-04-30"]);
+        assert_eq!(good.flow("2017-01-29", "cash"), Some(4.0));
+        let twice = source(["2017-01-29", "2016-10-31", "2016-10-30", "2016-07-31"]);
+        assert_eq!(twice.flow("2017-01-29", "cash"), None);
     }
 
     /// ROIC uses the next best figure if one is missing, but never guesses a

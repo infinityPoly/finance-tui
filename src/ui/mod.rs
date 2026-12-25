@@ -11,6 +11,7 @@ pub mod lists;
 mod plot_panel;
 mod stocks;
 mod terms;
+mod valuation;
 pub mod widgets;
 
 // ratatui: a `Frame` is the screen being drawn. A `Layout` divides an area by
